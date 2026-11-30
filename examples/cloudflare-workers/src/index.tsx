@@ -1,12 +1,7 @@
 import { Hono } from 'hono'
-import {
-  stripeMiddleware,
-  getStripe,
-  stripeErrorHandler,
-  type StripeEnv,
-} from 'hono-stripe'
-import { stripeWebhook, memoryEventStore } from 'hono-stripe/webhook'
+import { getStripe, type StripeEnv, stripeErrorHandler, stripeMiddleware } from 'hono-stripe'
 import { StripePaymentForm } from 'hono-stripe/ui'
+import { memoryEventStore, stripeWebhook } from 'hono-stripe/webhook'
 import { Layout } from './layout'
 
 type Bindings = {
@@ -150,8 +145,8 @@ app.post('/api/checkout-session', async (c) => {
 // ---------------------------------------------------------------------------
 // Webhook — hono-stripe/webhook: signature verification, typed per-event
 // dispatch (event.data.object is narrowed by event name), and delivery dedupe.
-// memoryEventStore is per-isolate, fine for dev — in production back it with
-// Workers KV: dedupe: (c) => kvEventStore(c.env.STRIPE_EVENTS)
+// memoryEventStore is per-isolate, fine for dev — in production use a store
+// with an atomic claim (D1, Durable Object, ...), not eventually consistent KV.
 // ---------------------------------------------------------------------------
 
 const processedEvents = memoryEventStore()
