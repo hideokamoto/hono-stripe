@@ -8,39 +8,74 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
     "./webhook": {
-      "types": "./dist/webhooks.d.ts",
-      "import": "./dist/webhooks.js",
-      "require": "./dist/webhooks.cjs"
+      "import": {
+        "types": "./dist/webhooks.d.ts",
+        "default": "./dist/webhooks.js"
+      },
+      "require": {
+        "types": "./dist/webhooks.d.cts",
+        "default": "./dist/webhooks.cjs"
+      }
     },
     "./testing": {
-      "types": "./dist/testing.d.ts",
-      "import": "./dist/testing.js",
-      "require": "./dist/testing.cjs"
+      "import": {
+        "types": "./dist/testing.d.ts",
+        "default": "./dist/testing.js"
+      },
+      "require": {
+        "types": "./dist/testing.d.cts",
+        "default": "./dist/testing.cjs"
+      }
     },
     "./ui": {
-      "types": "./dist/ui.d.ts",
-      "import": "./dist/ui.js",
-      "require": "./dist/ui.cjs"
+      "import": {
+        "types": "./dist/ui.d.ts",
+        "default": "./dist/ui.js"
+      },
+      "require": {
+        "types": "./dist/ui.d.cts",
+        "default": "./dist/ui.cjs"
+      }
     },
     "./billing": {
-      "types": "./dist/billing/index.d.ts",
-      "import": "./dist/billing/index.js",
-      "require": "./dist/billing/index.cjs"
+      "import": {
+        "types": "./dist/billing/index.d.ts",
+        "default": "./dist/billing/index.js"
+      },
+      "require": {
+        "types": "./dist/billing/index.d.cts",
+        "default": "./dist/billing/index.cjs"
+      }
     },
     "./billing/schema": {
-      "types": "./dist/billing/schema.d.ts",
-      "import": "./dist/billing/schema.js",
-      "require": "./dist/billing/schema.cjs"
+      "import": {
+        "types": "./dist/billing/schema.d.ts",
+        "default": "./dist/billing/schema.js"
+      },
+      "require": {
+        "types": "./dist/billing/schema.d.cts",
+        "default": "./dist/billing/schema.cjs"
+      }
     },
     "./ec": {
-      "types": "./dist/ec/index.d.ts",
-      "import": "./dist/ec/index.js",
-      "require": "./dist/ec/index.cjs"
+      "import": {
+        "types": "./dist/ec/index.d.ts",
+        "default": "./dist/ec/index.js"
+      },
+      "require": {
+        "types": "./dist/ec/index.d.cts",
+        "default": "./dist/ec/index.cjs"
+      }
     }
   },
   "files": [
@@ -53,14 +88,20 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "test": "vitest run --project unit",
+    "test:watch": "vitest --project unit",
+    "test:integration": "vitest run --project integration",
     "size": "size-limit",
     "size:json": "size-limit --json",
     "docs:dev": "pnpm -C docs dev",
     "docs:build": "pnpm -C docs build",
     "docs:deploy": "pnpm -C docs deploy",
-    "prepublishOnly": "pnpm run build"
+    "prepublishOnly": "pnpm run build",
+    "prepare": "husky"
   },
   "keywords": [
     "hono",
@@ -93,19 +134,22 @@
     "url": "https://github.com/hideokamoto/hono-stripe/issues"
   },
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "peerDependencies": {
     "hono": ">=4",
     "stripe": ">=17"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.5.15",
+    "@commitlint/cli": "^21.2.3",
+    "@commitlint/config-conventional": "^21.2.3",
     "@size-limit/file": "^11.1.6",
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "^22.10.2",
     "better-sqlite3": "13.0.3",
     "hono": "^4.12.25",
+    "husky": "^9.1.7",
     "size-limit": "^11.1.6",
     "stripe": "^22.2.1",
     "tsup": "^8.5.1",

@@ -11,10 +11,7 @@ import type {
  * Covers D1 (`env.DB.prepare().bind().all()`), better-sqlite3, postgres.js,
  * pg.Pool, libsql — wrap whatever driver you already use.
  */
-export type SqlExecutor = (
-  sql: string,
-  params?: unknown[],
-) => Promise<Record<string, unknown>[]>
+export type SqlExecutor = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>
 
 export type SqlDialect = 'sqlite' | 'pg'
 
@@ -45,24 +42,44 @@ export const sqlBillingStore = (
   const subscriptionsTable = options.tables?.subscriptions ?? 'stripe_subscriptions'
 
   const SUB_COLS = [
-    'id', 'user_id', 'stripe_customer_id', 'status', 'price_ids', 'quantity',
-    'current_period_end', 'cancel_at_period_end', 'canceled_at', 'trial_end',
-    'ended_at', 'last_event_created', 'raw', 'created_at', 'updated_at',
+    'id',
+    'user_id',
+    'stripe_customer_id',
+    'status',
+    'price_ids',
+    'quantity',
+    'current_period_end',
+    'cancel_at_period_end',
+    'canceled_at',
+    'trial_end',
+    'ended_at',
+    'last_event_created',
+    'raw',
+    'created_at',
+    'updated_at',
   ] as const
 
   const subParams = (r: BillingSubscriptionRow): unknown[] => [
-    r.id, r.userId, r.stripeCustomerId, r.status,
-    JSON.stringify(r.priceIds), r.quantity, r.currentPeriodEnd,
-    dialect === 'pg' ? r.cancelAtPeriodEnd : (r.cancelAtPeriodEnd ? 1 : 0),
-    r.canceledAt, r.trialEnd, r.endedAt, r.lastEventCreated,
+    r.id,
+    r.userId,
+    r.stripeCustomerId,
+    r.status,
+    JSON.stringify(r.priceIds),
+    r.quantity,
+    r.currentPeriodEnd,
+    dialect === 'pg' ? r.cancelAtPeriodEnd : r.cancelAtPeriodEnd ? 1 : 0,
+    r.canceledAt,
+    r.trialEnd,
+    r.endedAt,
+    r.lastEventCreated,
     r.raw === null || r.raw === undefined ? null : JSON.stringify(r.raw),
-    r.createdAt, r.updatedAt,
+    r.createdAt,
+    r.updatedAt,
   ]
 
   // node-pg deserializes BIGINT/int8 as string — normalize every numeric
   // column or the event guard and tie classification compare '10' === 10.
-  const num = (v: unknown): number | null =>
-    v === null || v === undefined ? null : Number(v)
+  const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v))
 
   const toSubRow = (r: Record<string, unknown>): BillingSubscriptionRow => ({
     id: r.id as string,
@@ -80,10 +97,7 @@ export const sqlBillingStore = (
     trialEnd: num(r.trial_end),
     endedAt: num(r.ended_at),
     lastEventCreated: Number(r.last_event_created),
-    raw:
-      typeof r.raw === 'string'
-        ? (JSON.parse(r.raw) as unknown)
-        : ((r.raw as unknown) ?? null),
+    raw: typeof r.raw === 'string' ? (JSON.parse(r.raw) as unknown) : ((r.raw as unknown) ?? null),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
   })
@@ -91,10 +105,7 @@ export const sqlBillingStore = (
   const toCustomerRow = (r: Record<string, unknown>): BillingCustomerRow => ({
     userId: r.user_id as string,
     stripeCustomerId: r.stripe_customer_id as string,
-    raw:
-      typeof r.raw === 'string'
-        ? (JSON.parse(r.raw) as unknown)
-        : ((r.raw as unknown) ?? null),
+    raw: typeof r.raw === 'string' ? (JSON.parse(r.raw) as unknown) : ((r.raw as unknown) ?? null),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
   })
@@ -154,17 +165,15 @@ export const sqlBillingStore = (
     },
     upsertSubscription,
     getSubscriptionsByUserId: async (userId) => {
-      const rows = await execute(
-        `SELECT * FROM ${subscriptionsTable} WHERE user_id = ${ph(0)}`,
-        [userId],
-      )
+      const rows = await execute(`SELECT * FROM ${subscriptionsTable} WHERE user_id = ${ph(0)}`, [
+        userId,
+      ])
       return rows.map(toSubRow)
     },
     getCustomerByUserId: async (userId) => {
-      const rows = await execute(
-        `SELECT * FROM ${customersTable} WHERE user_id = ${ph(0)}`,
-        [userId],
-      )
+      const rows = await execute(`SELECT * FROM ${customersTable} WHERE user_id = ${ph(0)}`, [
+        userId,
+      ])
       return rows[0] ? toCustomerRow(rows[0]) : null
     },
     getCustomerByStripeId: async (stripeCustomerId) => {

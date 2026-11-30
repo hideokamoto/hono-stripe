@@ -1,13 +1,9 @@
 import { Hono } from 'hono'
 import { describe, expect, it } from 'vitest'
-import type { BillingSubscriptionRow } from '../src/billing/types'
-import { memoryBillingStore } from '../src/billing/store/memory'
-import {
-  getBillingState,
-  matchPlan,
-  pickBestSubscription,
-} from '../src/billing/entitlement'
 import { stripeBilling } from '../src/billing'
+import { getBillingState, matchPlan, pickBestSubscription } from '../src/billing/entitlement'
+import { memoryBillingStore } from '../src/billing/store/memory'
+import type { BillingSubscriptionRow } from '../src/billing/types'
 
 /**
  * Entitlement semantics — the deterministic rules the Alloy model showed
@@ -96,13 +92,24 @@ describe('getBillingState', () => {
   it('honors custom allowedStatuses (grace-period use case)', async () => {
     const store = memoryBillingStore()
     await store.upsertSubscription(row({ status: 'past_due' }))
-    const state = await getBillingState(store, 'u1', {}, { allowedStatuses: ['active', 'trialing', 'past_due'] })
+    const state = await getBillingState(
+      store,
+      'u1',
+      {},
+      { allowedStatuses: ['active', 'trialing', 'past_due'] },
+    )
     expect(state.entitled).toBe(true)
   })
 
   it('empty store yields non-entitled state with no subscription', async () => {
     const state = await getBillingState(memoryBillingStore(), 'u_nobody')
-    expect(state).toMatchObject({ userId: 'u_nobody', entitled: false, plan: null, status: null, subscription: null })
+    expect(state).toMatchObject({
+      userId: 'u_nobody',
+      entitled: false,
+      plan: null,
+      status: null,
+      subscription: null,
+    })
   })
 })
 
@@ -125,7 +132,11 @@ describe('stripeBilling factory', () => {
   it('requirePlan middleware: 403 JSON when plan mismatches', async () => {
     const store = memoryBillingStore()
     await store.upsertSubscription(row({ priceIds: ['price_pro'] }))
-    const b = stripeBilling({ store, plans: { pro: 'price_pro', team: 'price_team_m' }, user: () => 'u1' })
+    const b = stripeBilling({
+      store,
+      plans: { pro: 'price_pro', team: 'price_team_m' },
+      user: () => 'u1',
+    })
     const app = new Hono()
     app.get('/team', b.requirePlan('team'), (c) => c.text('ok'))
     const res = await app.request('/team')
@@ -138,14 +149,22 @@ describe('stripeBilling factory', () => {
     await store.upsertSubscription(row({ priceIds: ['price_pro'] }))
     const b = stripeBilling({ store, plans: { pro: 'price_pro' }, user: () => 'u1' })
     const app = new Hono()
-    app.get('/pro', b.requirePlan('pro'), (c) => c.json({ plan: (c.get('billing' as never) as { plan: string | null } | undefined)?.plan ?? null }))
+    app.get('/pro', b.requirePlan('pro'), (c) =>
+      c.json({
+        plan: (c.get('billing' as never) as { plan: string | null } | undefined)?.plan ?? null,
+      }),
+    )
     const res = await app.request('/pro')
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ plan: 'pro' })
   })
 
   it('requirePlan middleware: 403 when no subscription', async () => {
-    const b = stripeBilling({ store: memoryBillingStore(), plans: { pro: 'price_pro' }, user: () => 'u1' })
+    const b = stripeBilling({
+      store: memoryBillingStore(),
+      plans: { pro: 'price_pro' },
+      user: () => 'u1',
+    })
     const app = new Hono()
     app.get('/pro', b.requirePlan('pro'), (c) => c.text('ok'))
     expect((await app.request('/pro')).status).toBe(403)
@@ -154,7 +173,11 @@ describe('stripeBilling factory', () => {
   it('requirePlan: array means any matching plan', async () => {
     const store = memoryBillingStore()
     await store.upsertSubscription(row({ priceIds: ['price_team_m'] }))
-    const b = stripeBilling({ store, plans: { pro: 'price_pro', team: 'price_team_m' }, user: () => 'u1' })
+    const b = stripeBilling({
+      store,
+      plans: { pro: 'price_pro', team: 'price_team_m' },
+      user: () => 'u1',
+    })
     const app = new Hono()
     app.get('/x', b.requirePlan(['pro', 'team']), (c) => c.text('ok'))
     expect((await app.request('/x')).status).toBe(200)
@@ -165,7 +188,9 @@ describe('stripeBilling factory', () => {
     await store.upsertSubscription(row({ status: 'past_due' }))
     const b = stripeBilling({ store, plans: { pro: 'price_pro' }, user: () => 'u1' })
     const app = new Hono()
-    app.get('/pro', b.requirePlan('pro', { onDenied: (c) => c.text('nope', 402) }), (c) => c.text('ok'))
+    app.get('/pro', b.requirePlan('pro', { onDenied: (c) => c.text('nope', 402) }), (c) =>
+      c.text('ok'),
+    )
     const res = await app.request('/pro')
     expect(res.status).toBe(402)
     expect(await res.text()).toBe('nope')

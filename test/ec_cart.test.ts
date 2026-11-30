@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
 import type Stripe from 'stripe'
+import { describe, expect, it, vi } from 'vitest'
 import { stripeCart } from '../src/ec/index'
 import { memoryCartStore } from '../src/ec/store/memory'
 import type { CartStore } from '../src/ec/types'
