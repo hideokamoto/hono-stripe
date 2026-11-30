@@ -239,6 +239,8 @@ export const stripeCart = (options: StripeCartOptions): StripeCart => {
   }
 }
 
+export type { CartKVNamespace, KvCartStoreOptions } from './store/kv'
+export { kvCartStore } from './store/kv'
 export { memoryCartStore } from './store/memory'
 export type {
   CartCheckout,
@@ -250,5 +252,3 @@ export type {
   CartStoreResolver,
 } from './types'
 export { resolveCartStore } from './types'
-export { kvCartStore } from './store/kv'
-export type { CartKVNamespace, KvCartStoreOptions } from './store/kv'

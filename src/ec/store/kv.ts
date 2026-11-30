@@ -16,11 +16,7 @@ export interface CartKVNamespace {
     opts?: { expirationTtl?: number; metadata?: unknown },
   ): Promise<void>
   delete(key: string): Promise<void>
-  list(opts?: {
-    prefix?: string
-    cursor?: string
-    limit?: number
-  }): Promise<{
+  list(opts?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
     keys: { name: string; metadata?: unknown }[]
     list_complete: boolean
     cursor?: string
@@ -91,10 +87,7 @@ const isCartItem = (v: unknown): v is CartItem =>
  * KV's eventual consistency is the model's `view` lag: list may serve a
  * stale view; see the stale-charge hazard on `CartStore`.
  */
-export const kvCartStore = (
-  kv: CartKVNamespace,
-  options: KvCartStoreOptions = {},
-): CartStore => {
+export const kvCartStore = (kv: CartKVNamespace, options: KvCartStoreOptions = {}): CartStore => {
   if (options.ttlSeconds !== undefined && options.ttlSeconds < 60) {
     throw new Error('hono-stripe/ec: ttlSeconds must be >= 60 (KV minimum expirationTtl)')
   }

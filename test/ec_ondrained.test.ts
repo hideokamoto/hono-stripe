@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
 import type Stripe from 'stripe'
+import { describe, expect, it, vi } from 'vitest'
 import { stripeCart } from '../src/ec/index'
 import { memoryCartStore } from '../src/ec/store/memory'
 import type { CartCheckoutLineItem } from '../src/ec/types'
@@ -54,10 +54,7 @@ describe('stripeCart — onDrained (fulfilledExactlyCharged)', () => {
       }),
     )
 
-    await cart.handlers['checkout.session.completed']?.(
-      sessionEvent('payment', 'u1'),
-      wc(stripe),
-    )
+    await cart.handlers['checkout.session.completed']?.(sessionEvent('payment', 'u1'), wc(stripe))
     expect(onDrained).toHaveBeenCalledTimes(1)
     expect(onDrained).toHaveBeenCalledWith({
       c: expect.anything(),
@@ -80,19 +77,14 @@ describe('stripeCart — onDrained (fulfilledExactlyCharged)', () => {
     await store.put('u1', { priceId: 'p3', quantity: 1, addedAt: 2 })
     const stripe = stripeWith(oneItemPage('p1'))
 
-    await cart.handlers['checkout.session.completed']?.(
-      sessionEvent('payment', 'u1'),
-      wc(stripe),
-    )
+    await cart.handlers['checkout.session.completed']?.(sessionEvent('payment', 'u1'), wc(stripe))
     expect(onDrained).toHaveBeenCalledWith(
       expect.objectContaining({
         cartId: 'u1',
         items: [{ price: 'p1', quantity: 1 }],
       }),
     )
-    expect(await store.list('u1')).toEqual([
-      { priceId: 'p3', quantity: 1, addedAt: 2 },
-    ])
+    expect(await store.list('u1')).toEqual([{ priceId: 'p3', quantity: 1, addedAt: 2 }])
   })
 
   it('collects items across listLineItems pages and calls back once', async () => {
@@ -140,14 +132,8 @@ describe('stripeCart — onDrained (fulfilledExactlyCharged)', () => {
     const stripe = stripeWith(oneItemPage('p1'))
     const ctx = wc(stripe)
 
-    await cart.handlers['checkout.session.completed']?.(
-      sessionEvent('subscription', 'u1'),
-      ctx,
-    )
-    await cart.handlers['checkout.session.completed']?.(
-      sessionEvent('payment', null),
-      ctx,
-    )
+    await cart.handlers['checkout.session.completed']?.(sessionEvent('subscription', 'u1'), ctx)
+    await cart.handlers['checkout.session.completed']?.(sessionEvent('payment', null), ctx)
     expect(onDrained).not.toHaveBeenCalled()
     expect(stripe.checkout.sessions.listLineItems).not.toHaveBeenCalled()
   })
@@ -165,10 +151,7 @@ describe('stripeCart — onDrained (fulfilledExactlyCharged)', () => {
     const stripe = stripeWith(oneItemPage('p1'))
 
     await expect(
-      cart.handlers['checkout.session.completed']?.(
-        sessionEvent('payment', 'u1'),
-        wc(stripe),
-      ),
+      cart.handlers['checkout.session.completed']?.(sessionEvent('payment', 'u1'), wc(stripe)),
     ).rejects.toThrow('fulfillment backend down')
   })
 
@@ -187,10 +170,7 @@ describe('stripeCart — onDrained (fulfilledExactlyCharged)', () => {
     await store.put('u1', { priceId: 'p1', quantity: 1, addedAt: 1 })
     const stripe = stripeWith(oneItemPage('p1'))
     await expect(
-      cart.handlers['checkout.session.completed']?.(
-        sessionEvent('payment', 'u1'),
-        wc(stripe),
-      ),
+      cart.handlers['checkout.session.completed']?.(sessionEvent('payment', 'u1'), wc(stripe)),
     ).resolves.toBeUndefined()
   })
 })

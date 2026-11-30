@@ -271,9 +271,7 @@ describe('stripeCart — non-positive lines (model membership is quantity > 0)',
     const cart = setup('u1', store)
     await store.put('u1', { priceId: 'p1', quantity: 0, addedAt: 1 })
     await store.put('u1', { priceId: 'p2', quantity: 2, addedAt: 1 })
-    expect(await cart.items(c)).toEqual([
-      expect.objectContaining({ priceId: 'p2' }),
-    ])
+    expect(await cart.items(c)).toEqual([expect.objectContaining({ priceId: 'p2' })])
     const { params } = await cart.checkout(c)
     expect(params.line_items).toEqual([{ price: 'p2', quantity: 2 }])
   })
@@ -291,8 +289,6 @@ describe('stripeCart — non-positive lines (model membership is quantity > 0)',
     await store.put('anon', { priceId: 'p2', quantity: 1, addedAt: 1 })
     const cart = setup('u1', store)
     await cart.merge(c, 'anon')
-    expect(await cart.items(c)).toEqual([
-      expect.objectContaining({ priceId: 'p2' }),
-    ])
+    expect(await cart.items(c)).toEqual([expect.objectContaining({ priceId: 'p2' })])
   })
 })

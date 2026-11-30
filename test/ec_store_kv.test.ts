@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { describeCartStoreContract } from './helpers/cartStoreContract'
-import { fakeKV } from './helpers/fakeKV'
 import { kvCartStore } from '../src/ec/store/kv'
 import { memoryCartStore } from '../src/ec/store/memory'
+import { describeCartStoreContract } from './helpers/cartStoreContract'
+import { fakeKV } from './helpers/fakeKV'
 
 describeCartStoreContract('memory adapter', () => memoryCartStore())
 
@@ -44,13 +44,8 @@ describe('kvCartStore — KV-specific behaviors', () => {
     const kv = fakeKV()
     const store = kvCartStore(kv)
     // Simulate a key written by another writer without metadata.
-    await kv.put(
-      'cart:u1:item:p1',
-      JSON.stringify({ priceId: 'p1', quantity: 4, addedAt: 7 }),
-    )
-    expect(await store.list('u1')).toEqual([
-      { priceId: 'p1', quantity: 4, addedAt: 7 },
-    ])
+    await kv.put('cart:u1:item:p1', JSON.stringify({ priceId: 'p1', quantity: 4, addedAt: 7 }))
+    expect(await store.list('u1')).toEqual([{ priceId: 'p1', quantity: 4, addedAt: 7 }])
   })
 
   it('scopes keys under keyPrefix when configured', async () => {
@@ -59,13 +54,8 @@ describe('kvCartStore — KV-specific behaviors', () => {
     await store.put('u1', { priceId: 'p1', quantity: 1, addedAt: 0 })
     expect(kv._entries.has('shop:cart:u1:item:p1')).toBe(true)
     // A cart under a different prefix is invisible.
-    await kv.put(
-      'cart:u1:item:p2',
-      JSON.stringify({ priceId: 'p2', quantity: 9, addedAt: 0 }),
-    )
-    expect(await store.list('u1')).toEqual([
-      { priceId: 'p1', quantity: 1, addedAt: 0 },
-    ])
+    await kv.put('cart:u1:item:p2', JSON.stringify({ priceId: 'p2', quantity: 9, addedAt: 0 }))
+    expect(await store.list('u1')).toEqual([{ priceId: 'p1', quantity: 1, addedAt: 0 }])
   })
 
   it('skips malformed values instead of throwing', async () => {
@@ -73,9 +63,7 @@ describe('kvCartStore — KV-specific behaviors', () => {
     const store = kvCartStore(kv)
     await store.put('u1', { priceId: 'p1', quantity: 1, addedAt: 0 })
     await kv.put('cart:u1:item:broken', 'not-json{{{')
-    expect(await store.list('u1')).toEqual([
-      { priceId: 'p1', quantity: 1, addedAt: 0 },
-    ])
+    expect(await store.list('u1')).toEqual([{ priceId: 'p1', quantity: 1, addedAt: 0 }])
   })
 
   it('rejects ids containing ":" — the key-layout separator', async () => {
@@ -84,9 +72,9 @@ describe('kvCartStore — KV-specific behaviors', () => {
     // Without the guard this would write inside another cart's prefix:
     // cart "victim:item:x" → cart:victim:item:x:item:p9 ⊂ cart:victim:item:
     await expect(store.list('victim:item:x')).rejects.toThrow(/':'/)
-    await expect(
-      store.put('u1', { priceId: 'p:1', quantity: 1, addedAt: 0 }),
-    ).rejects.toThrow(/':'/)
+    await expect(store.put('u1', { priceId: 'p:1', quantity: 1, addedAt: 0 })).rejects.toThrow(
+      /':'/,
+    )
     await expect(store.delete('u1', 'p:1')).rejects.toThrow(/':'/)
     // keyPrefix is operator-controlled, not user input — ':' is legal there.
     expect(() => kvCartStore(kv, { keyPrefix: 'ns:' })).not.toThrow()

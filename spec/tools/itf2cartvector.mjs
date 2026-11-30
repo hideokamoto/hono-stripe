@@ -18,7 +18,7 @@
 // documented-boundary flags (a schedule that produced staleCharge or a
 // lost post-snapshot write must produce it in the implementation too).
 
-import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'path'
 
 const dec = (v) => {
@@ -117,13 +117,14 @@ for (const f of readdirSync(srcDir).filter((f) => f.endsWith('.itf.json'))) {
 // that produced a lost write or a stale charge is worth more than a happy
 // path. Keep the shortest few schedules per boundary flag combination
 // (shortest = clearest minimal reproduction).
-const flagKey = (v) => [
-  v.final.staleCharge ? 'stale' : '',
-  v.final.lostPostSnapWrites.length > 0 ? 'lost' : '',
-  v.final.charged.some((c) => c.some((k) => v.final.expired.includes(k)))
-    ? 'expired'
-    : '',
-].filter(Boolean).join('+') || 'clean'
+const flagKey = (v) =>
+  [
+    v.final.staleCharge ? 'stale' : '',
+    v.final.lostPostSnapWrites.length > 0 ? 'lost' : '',
+    v.final.charged.some((c) => c.some((k) => v.final.expired.includes(k))) ? 'expired' : '',
+  ]
+    .filter(Boolean)
+    .join('+') || 'clean'
 
 const seen = new Set()
 const unique = vectors.filter((v) => !seen.has(v.signature) && seen.add(v.signature))
@@ -134,14 +135,11 @@ for (const v of unique) {
   if (bucket.length < 5) bucket.push(v)
   else {
     const longest = bucket.reduce((a, b) => (a.events.length > b.events.length ? a : b))
-    if (v.events.length < longest.events.length)
-      bucket[bucket.indexOf(longest)] = v
+    if (v.events.length < longest.events.length) bucket[bucket.indexOf(longest)] = v
   }
   byFlag.set(k, bucket)
 }
-const boundary = [...byFlag.entries()]
-  .filter(([k]) => k !== 'clean')
-  .flatMap(([, vs]) => vs)
+const boundary = [...byFlag.entries()].filter(([k]) => k !== 'clean').flatMap(([, vs]) => vs)
 const happy = (byFlag.get('clean') ?? []).slice(0, 8)
 const kept = [...boundary, ...happy]
 

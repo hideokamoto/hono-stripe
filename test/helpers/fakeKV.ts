@@ -50,9 +50,7 @@ export const fakeKV = (options: { pageSize?: number } = {}) => {
       entries.set(key, {
         value,
         metadata: opts?.metadata,
-        expiresAt: opts?.expirationTtl
-          ? nowMs + opts.expirationTtl * 1000
-          : undefined,
+        expiresAt: opts?.expirationTtl ? nowMs + opts.expirationTtl * 1000 : undefined,
       })
     },
     delete: async (key: string): Promise<void> => {

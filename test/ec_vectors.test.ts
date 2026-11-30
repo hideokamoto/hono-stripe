@@ -129,9 +129,7 @@ describe('spec-vector replay — cart_ops.qnt schedules', () => {
             // The model allows an empty snapshot; the impl refuses empty
             // carts — record null so commit is a no-op either way.
             const viewNow = await cart.items(c)
-            staleKeys = viewNow
-              .filter((i) => !store._truth.has(i.priceId))
-              .map((i) => i.priceId)
+            staleKeys = viewNow.filter((i) => !store._truth.has(i.priceId)).map((i) => i.priceId)
             snapshot = viewNow.length
               ? (await cart.checkout(c)).params.line_items.map((l) => l.price)
               : null
@@ -168,15 +166,16 @@ describe('spec-vector replay — cart_ops.qnt schedules', () => {
           .map((s) => [...s].sort())
           .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
       expect(normSets(charged)).toEqual(normSets(vector.final.charged))
-      expect([...lostPostSnapWrites].sort()).toEqual(
-        [...vector.final.lostPostSnapWrites].sort(),
-      )
+      expect([...lostPostSnapWrites].sort()).toEqual([...vector.final.lostPostSnapWrites].sort())
       expect(staleCharge).toBe(vector.final.staleCharge)
       // Expiry charge: model semantics — a key counts if it appears in ANY
       // charged snapshot and in the expired set (charge-then-expire counts
       // too, matching the model's set intersection).
       expect(
-        charged.flat().filter((k) => store._expired.has(k)).sort(),
+        charged
+          .flat()
+          .filter((k) => store._expired.has(k))
+          .sort(),
       ).toEqual(
         vector.final.charged
           .flat()
