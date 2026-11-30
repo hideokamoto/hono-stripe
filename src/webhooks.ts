@@ -73,9 +73,7 @@ export type StripeWebhookHandlers = {
  * })
  * ```
  */
-export const mergeWebhookHandlers = (
-  ...maps: StripeWebhookHandlers[]
-): StripeWebhookHandlers => {
+export const mergeWebhookHandlers = (...maps: StripeWebhookHandlers[]): StripeWebhookHandlers => {
   const merged: Record<string, StripeWebhookHandler | undefined> = {}
   for (const map of maps) {
     for (const [key, handler] of Object.entries(map)) {

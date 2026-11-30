@@ -249,8 +249,17 @@ describe('mergeWebhookHandlers', () => {
   it('runs handlers for the same event key in order and uses the first response', async () => {
     const order: string[] = []
     const merged = mergeWebhookHandlers(
-      { 'payment_intent.succeeded': async () => { order.push('a') } },
-      { 'payment_intent.succeeded': async () => { order.push('b'); return new Response('custom') } },
+      {
+        'payment_intent.succeeded': async () => {
+          order.push('a')
+        },
+      },
+      {
+        'payment_intent.succeeded': async () => {
+          order.push('b')
+          return new Response('custom')
+        },
+      },
     )
     const app = buildApp({ on: merged })
     const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
@@ -261,8 +270,16 @@ describe('mergeWebhookHandlers', () => {
   it('keeps distinct event keys from each map', async () => {
     const seen: string[] = []
     const merged = mergeWebhookHandlers(
-      { 'payment_intent.succeeded': () => { seen.push('pi') } },
-      { 'customer.updated': () => { seen.push('cus') } },
+      {
+        'payment_intent.succeeded': () => {
+          seen.push('pi')
+        },
+      },
+      {
+        'customer.updated': () => {
+          seen.push('cus')
+        },
+      },
     )
     const app = buildApp({ on: merged })
     await postEvent(app, 'customer.updated', { id: 'cus_1' })

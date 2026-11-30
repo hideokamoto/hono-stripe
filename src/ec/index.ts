@@ -194,6 +194,7 @@ export const stripeCart = (options: StripeCartOptions): StripeCart => {
   }
 }
 
+export { memoryCartStore } from './store/memory'
 export type {
   CartCheckout,
   CartCheckoutLineItem,
@@ -204,4 +205,3 @@ export type {
   CartStoreResolver,
 } from './types'
 export { resolveCartStore } from './types'
-export { memoryCartStore } from './store/memory'

@@ -1,11 +1,7 @@
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { StripeWebhookHandlers } from '../webhooks'
-import type {
-  BillingStore,
-  BillingStoreResolver,
-  BillingSubscriptionRow,
-} from './types'
+import type { BillingStore, BillingStoreResolver, BillingSubscriptionRow } from './types'
 import { resolveBillingStore } from './types'
 
 const DEFAULT_USER_ID_KEY = 'user_id'
@@ -39,8 +35,7 @@ const metadataOf = (
 
 const customerIdOf = (
   customer: string | Stripe.Customer | Stripe.DeletedCustomer | null,
-): string | null =>
-  typeof customer === 'string' ? customer : (customer?.id ?? null)
+): string | null => (typeof customer === 'string' ? customer : (customer?.id ?? null))
 
 const resolveUserId = (
   opts: BillingSyncOptions,
@@ -50,9 +45,7 @@ const resolveUserId = (
   for (const source of sources) {
     const metadata = metadataOf(source)
     if (!metadata) continue
-    const resolved = opts.resolveUserId
-      ? opts.resolveUserId({ metadata })
-      : metadata[key]
+    const resolved = opts.resolveUserId ? opts.resolveUserId({ metadata }) : metadata[key]
     if (resolved) return resolved
   }
   return null
@@ -77,9 +70,7 @@ export const mapSubscription = (
   // Total units across items — single-item subs keep their quantity,
   // multi-item subs (plan + addons) keep the sum. `raw` retains per-item
   // granularity for consumers that need it.
-  const quantities = items
-    .map((i) => i.quantity)
-    .filter((q): q is number => typeof q === 'number')
+  const quantities = items.map((i) => i.quantity).filter((q): q is number => typeof q === 'number')
   const now = Math.floor(Date.now() / 1000)
   return {
     id: sub.id,
@@ -150,15 +141,12 @@ export const syncSubscriptionFromApi = async (
     )
     return
   }
-  const result = await opts.store.upsertSubscription(
-    mapSubscription(sub, userId, lastEventCreated),
-  )
+  const result = await opts.store.upsertSubscription(mapSubscription(sub, userId, lastEventCreated))
   if (result === 'tie') {
     const fresh = await stripe.subscriptions.retrieve(subscriptionId, expand)
-    await opts.store.upsertSubscription(
-      mapSubscription(fresh, userId, lastEventCreated),
-      { force: true },
-    )
+    await opts.store.upsertSubscription(mapSubscription(fresh, userId, lastEventCreated), {
+      force: true,
+    })
   }
 }
 
@@ -172,8 +160,19 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
     ...opts,
     store: resolveBillingStore(opts.store, c),
   })
-  const syncSub = (event: Stripe.CustomerSubscriptionCreatedEvent | Stripe.CustomerSubscriptionUpdatedEvent | Stripe.CustomerSubscriptionDeletedEvent, c: Context) =>
-    syncSubscriptionFromApi(resolved(c), getStripeFromContext(c), event.data.object.id, event.created)
+  const syncSub = (
+    event:
+      | Stripe.CustomerSubscriptionCreatedEvent
+      | Stripe.CustomerSubscriptionUpdatedEvent
+      | Stripe.CustomerSubscriptionDeletedEvent,
+    c: Context,
+  ) =>
+    syncSubscriptionFromApi(
+      resolved(c),
+      getStripeFromContext(c),
+      event.data.object.id,
+      event.created,
+    )
 
   return {
     'checkout.session.completed': async (event, c) => {
@@ -198,10 +197,7 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
         resolveUserId(opts, session) ||
         resolveUserId(opts, session.subscription) ||
         (subscriptionId
-          ? resolveUserId(
-              opts,
-              await stripe.subscriptions.retrieve(subscriptionId, expand),
-            )
+          ? resolveUserId(opts, await stripe.subscriptions.retrieve(subscriptionId, expand))
           : null) ||
         resolveUserId(
           opts,

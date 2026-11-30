@@ -37,10 +37,7 @@ export const pickBestSubscription = (
   return sorted[0] ?? null
 }
 
-export const matchPlan = (
-  priceIds: string[],
-  plans: PlansConfig,
-): string | null => {
+export const matchPlan = (priceIds: string[], plans: PlansConfig): string | null => {
   const set = new Set(priceIds)
   for (const [plan, prices] of Object.entries(plans)) {
     const list = Array.isArray(prices) ? prices : [prices]
@@ -112,16 +109,12 @@ export const requirePlanMiddleware = (
   return async (c, next) => {
     const state = await getState(c)
     const allowed = new Set(options?.allowedStatuses ?? DEFAULT_ENTITLED_STATUSES)
-    const statusOk =
-      state.subscription !== null && allowed.has(state.subscription.status)
+    const statusOk = state.subscription !== null && allowed.has(state.subscription.status)
     const planOk = state.plan !== null && required.has(state.plan)
     if (!statusOk || !planOk) {
       if (options?.onDenied) return options.onDenied(c, state)
       if (options?.redirect) return c.redirect(options.redirect)
-      return c.json(
-        { error: 'plan_required', required: requiredPlans, current: state.plan },
-        403,
-      )
+      return c.json({ error: 'plan_required', required: requiredPlans, current: state.plan }, 403)
     }
     c.set('billing', state)
     return next()

@@ -12,7 +12,7 @@
 //   emit | deliver1|deliver2 | finish1|finish2 | begin1|begin2 | commit1|commit2
 // (atomic finishes fold begin+commit; the KV phases stay explicit).
 
-import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const dec = (v) => {
@@ -28,18 +28,27 @@ const dec = (v) => {
 }
 
 const WHICH = [
-  'emit', 'deliver1', 'deliver2',
-  'finishAtomic1', 'finishAtomic2',
-  'beginFinish1', 'beginFinish2',
-  'commitFinish1', 'commitFinish2',
+  'emit',
+  'deliver1',
+  'deliver2',
+  'finishAtomic1',
+  'finishAtomic2',
+  'beginFinish1',
+  'beginFinish2',
+  'commitFinish1',
+  'commitFinish2',
 ]
 // Unified names for the harness: atomic finish = finish, KV = begin+commit.
 const ACTION = {
   emit: 'emit',
-  deliver1: 'deliver1', deliver2: 'deliver2',
-  finishAtomic1: 'finish1', finishAtomic2: 'finish2',
-  beginFinish1: 'begin1', beginFinish2: 'begin2',
-  commitFinish1: 'commit1', commitFinish2: 'commit2',
+  deliver1: 'deliver1',
+  deliver2: 'deliver2',
+  finishAtomic1: 'finish1',
+  finishAtomic2: 'finish2',
+  beginFinish1: 'begin1',
+  beginFinish2: 'begin2',
+  commitFinish1: 'commit1',
+  commitFinish2: 'commit2',
 }
 
 const srcDir = process.argv[2]
@@ -65,7 +74,7 @@ for (const f of readdirSync(srcDir).filter((f) => f.endsWith('.itf.json'))) {
 
   const events = []
   const snapshots = {}
-  let ok = true
+  const ok = true
   for (let i = 1; i < states.length; i++) {
     const which = dec(states[i]['mbt::nondetPicks']?.which)
     if (which === null || which === undefined) continue
