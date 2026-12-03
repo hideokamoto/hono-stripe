@@ -304,7 +304,7 @@ from [stripe-decline-codes](https://github.com/hideokamoto/stripe-decline-codes)
 | Other `StripeError` with 4xx `statusCode` | that status | |
 | Other `StripeError` | 502 | |
 | `HTTPException` | untouched | pass-through |
-| Anything else | 500 | or `options.fallback(err, c)` |
+| Anything else | 500 | generic body; the error is logged with `console.error`. Or `options.fallback(err, c)` |
 
 ### `getStripe(c)`
 
