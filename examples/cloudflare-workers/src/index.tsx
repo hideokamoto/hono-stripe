@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getStripe, type StripeEnv, stripeErrorHandler, stripeMiddleware } from 'hono-stripe'
-import { StripePaymentForm } from 'hono-stripe/ui'
+import { type StripeClientSecretResponse, StripePaymentForm } from 'hono-stripe/ui'
 import { memoryEventStore, stripeWebhook } from 'hono-stripe/webhook'
 import { Layout } from './layout'
 
@@ -35,7 +35,7 @@ app.use('/return', stripeMiddleware())
 // ---------------------------------------------------------------------------
 // UI — hono-stripe/ui renders the <stripe-payment-element> web component
 // (stripe-pwa-elements) loaded from a CDN, plus a bootstrap script that POSTs
-// to `endpoint` and assigns the returned { clientSecret, publishableKey }.
+// to `endpoint` and assigns the returned StripeClientSecretResponse.
 // No React, no frontend build step.
 // ---------------------------------------------------------------------------
 
@@ -111,10 +111,11 @@ app.post('/api/payment-intent', async (c) => {
     automatic_payment_methods: { enabled: true },
     metadata: { product: PRODUCT.name },
   })
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
   return c.json({
     clientSecret: intent.client_secret,
     publishableKey: c.env.STRIPE_PUBLISHABLE_KEY,
-  })
+  } satisfies StripeClientSecretResponse)
 })
 
 app.post('/api/checkout-session', async (c) => {
@@ -136,10 +137,11 @@ app.post('/api/checkout-session', async (c) => {
     ],
     return_url: `${new URL(c.req.url).origin}/return?session_id={CHECKOUT_SESSION_ID}`,
   })
+  if (!session.client_secret) throw new Error('Checkout Session has no client_secret')
   return c.json({
     clientSecret: session.client_secret,
     publishableKey: c.env.STRIPE_PUBLISHABLE_KEY,
-  })
+  } satisfies StripeClientSecretResponse)
 })
 
 // ---------------------------------------------------------------------------

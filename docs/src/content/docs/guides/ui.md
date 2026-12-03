@@ -14,7 +14,7 @@ frontend build step is required.
 The browser POSTs to your endpoint for a `client_secret`:
 
 ```tsx
-import { StripePaymentForm } from 'hono-stripe/ui'
+import { type StripeClientSecretResponse, StripePaymentForm } from 'hono-stripe/ui'
 
 app.get('/', (c) =>
   c.html(
@@ -25,10 +25,12 @@ app.get('/', (c) =>
   ),
 )
 
-// POST /api/payment-intent must return { clientSecret, publishableKey? }
+// POST /api/payment-intent must respond with a StripeClientSecretResponse
 app.post('/api/payment-intent', async (c) => {
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  // client_secret is nullable in the SDK types; the form needs a string.
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 ```
 
@@ -61,7 +63,7 @@ Uses `checkout-session-client-secret` — pair with
 
 | Prop | Type | Notes |
 | -- | -- | -- |
-| `endpoint` | `string` | POST → `{ clientSecret, publishableKey? }`. Required unless `clientSecret` set |
+| `endpoint` | `string` | POST → `StripeClientSecretResponse` (`{ clientSecret, publishableKey? }`). Required unless `clientSecret` set |
 | `clientSecret` | `string` | SSR mode — rendered as an element attribute |
 | `publishableKey` | `string` | `pk_...`; in endpoint mode it's a fallback for the response |
 | `intent` | `'payment' \| 'checkout'` | Default `'payment'` |

@@ -49,10 +49,18 @@ export const StripeElementsScript: FC<StripeElementsScriptProps> = ({ src }) => 
   <script type="module" src={src ?? STRIPE_ELEMENTS_CDN_URL} />
 )
 
+/** JSON body a {@link StripePaymentForm} `endpoint` must respond with. */
+export interface StripeClientSecretResponse {
+  /** PaymentIntent or Checkout Session `client_secret`. */
+  clientSecret: string
+  /** Publishable key (`pk_...`); wins over the form's `publishableKey` prop. */
+  publishableKey?: string
+}
+
 export interface StripePaymentFormProps {
   /**
-   * Server endpoint (POST) returning `{ clientSecret, publishableKey? }` —
-   * typically backed by `getStripe(c).paymentIntents.create` /
+   * Server endpoint (POST) responding with a {@link StripeClientSecretResponse}
+   * — typically backed by `getStripe(c).paymentIntents.create` /
    * `getStripe(c).checkout.sessions.create`.
    * Required unless `clientSecret` is given.
    */
@@ -82,8 +90,8 @@ export interface StripePaymentFormProps {
  * Checkout Session client_secret.
  *
  * Two modes:
- * - **`endpoint`** (client fetch): the browser POSTs to `endpoint`, expects
- *   `{ clientSecret, publishableKey? }` back, and assigns it to the element.
+ * - **`endpoint`** (client fetch): the browser POSTs to `endpoint`, expects a
+ *   {@link StripeClientSecretResponse} back, and assigns it to the element.
  * - **`clientSecret`** (SSR): the secret is rendered as an attribute — no
  *   client-side fetch.
  *

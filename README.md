@@ -35,6 +35,7 @@ import {
   stripeErrorHandler,
   type StripeEnv,
 } from 'hono-stripe'
+import type { StripeClientSecretResponse } from 'hono-stripe/ui'
 import { stripeWebhook } from 'hono-stripe/webhook'
 
 type Bindings = {
@@ -56,7 +57,8 @@ app.post('/api/payment-intent', async (c) => {
   // Decide the amount on the server (e.g. from a price id / cart lookup),
   // never trust an amount sent by the client.
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 
 // Verify + route + dedupe in one middleware. `event.data.object` is typed
@@ -94,13 +96,15 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { stripeMiddleware, getStripe, type StripeEnv } from 'hono-stripe'
+import type { StripeClientSecretResponse } from 'hono-stripe/ui'
 
 const app = new Hono<StripeEnv>()
 app.use(stripeMiddleware()) // reads process.env.STRIPE_SECRET_KEY
 
 app.post('/api/payment-intent', async (c) => {
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 
 serve(app)
@@ -215,7 +219,7 @@ import { StripePaymentForm } from 'hono-stripe/ui'
 
 app.get('/', (c) =>
   c.html(<StripePaymentForm
-    endpoint="/api/payment-intent"   // POST → { clientSecret, publishableKey? }
+    endpoint="/api/payment-intent"   // POST → StripeClientSecretResponse
     publishableKey={c.env.STRIPE_PUBLISHABLE_KEY}
   />)
 )
@@ -225,7 +229,8 @@ Two modes:
 
 - **`endpoint`**: the browser POSTs to your endpoint and assigns the returned
   `clientSecret` to the element (e.g. a PaymentIntent or Checkout Session
-  created via `getStripe(c)` above).
+  created via `getStripe(c)` above). Type the response body with
+  `satisfies StripeClientSecretResponse`, as in the quick start.
 - **`clientSecret`**: pass a secret created during SSR — rendered as an element
   attribute, no client-side fetch.
 
