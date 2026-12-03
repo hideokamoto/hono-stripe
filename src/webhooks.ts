@@ -1,4 +1,4 @@
-import type { Context, MiddlewareHandler } from 'hono'
+import type { Context, Env, MiddlewareHandler } from 'hono'
 import { env } from 'hono/adapter'
 import type Stripe from 'stripe'
 import type { StripeEventStore } from './dedupe'
@@ -17,6 +17,11 @@ const DEFAULT_API_KEY_VAR = 'STRIPE_SECRET_KEY'
 // Stripe retries deliveries for up to ~3 days; keep processed ids that long.
 const DEFAULT_DEDUPE_TTL_SECONDS = 3 * 24 * 60 * 60
 
+// Hono's own `Context` defaults its Env to `any`; matching it keeps untyped
+// `c.env.X` access compiling when no Env is passed.
+// biome-ignore lint/suspicious/noExplicitAny: matches Hono's Env default
+type DefaultEnv = any
+
 /** All event type literals known to the installed stripe SDK. */
 export type StripeEventType = Stripe.Event['type']
 
@@ -34,10 +39,10 @@ export type TypedStripeEvent<K extends StripeEventType> = [
   ? Stripe.Event
   : Extract<Stripe.Event, { type: K }>
 
-export type StripeWebhookHandler<E extends Stripe.Event = Stripe.Event> = (
-  event: E,
-  c: Context,
-) => void | Response | Promise<void | Response>
+export type StripeWebhookHandler<
+  Ev extends Stripe.Event = Stripe.Event,
+  E extends Env = DefaultEnv,
+> = (event: Ev, c: Context<E>) => void | Response | Promise<void | Response>
 
 /**
  * Per-event-type handlers. `event.data.object` is narrowed for every event
@@ -54,18 +59,18 @@ export type StripeWebhookHandler<E extends Stripe.Event = Stripe.Event> = (
  * })
  * ```
  */
-export type StripeWebhookHandlers = {
-  [K in StripeEventType]?: StripeWebhookHandler<TypedStripeEvent<K>>
+export type StripeWebhookHandlers<E extends Env = DefaultEnv> = {
+  [K in StripeEventType]?: StripeWebhookHandler<TypedStripeEvent<K>, E>
 }
 
-export interface StripeWebhookOptions
+export interface StripeWebhookOptions<E extends Env = DefaultEnv>
   extends Pick<StripeMiddlewareOptions, 'apiVersion' | 'config'> {
   /**
    * Webhook signing secret (`whsec_...`). A string, or a function called per
    * request (e.g. to read a per-tenant secret). Falls back to the env binding /
    * `process.env` key named by {@link StripeWebhookOptions.webhookSecretVar}.
    */
-  secret?: string | ((c: Context) => string | Promise<string>)
+  secret?: string | ((c: Context<E>) => string | Promise<string>)
   /**
    * Env binding / `process.env` key holding the webhook signing secret.
    * Default: `STRIPE_WEBHOOK_SECRET`. Ignored when `secret` is set.
@@ -88,13 +93,13 @@ export interface StripeWebhookOptions
   /** Allowed timestamp tolerance in seconds. Defaults to Stripe's value (300s). */
   tolerance?: number
   /** Typed per-event-type handlers. */
-  on: StripeWebhookHandlers
+  on: StripeWebhookHandlers<E>
   /**
    * Fallback for verified events with no matching handler in `on`. Default:
    * respond `200 { "received": true }` — the correct acknowledgement for
    * events you don't care about (a non-2xx makes Stripe retry).
    */
-  onUnhandled?: (event: Stripe.Event, c: Context) => Response | Promise<Response>
+  onUnhandled?: (event: Stripe.Event, c: Context<E>) => Response | Promise<Response>
   /**
    * Store for processed event ids — or a function returning one per request.
    * The function form exists because Cloudflare Workers env bindings (KV
@@ -107,7 +112,7 @@ export interface StripeWebhookOptions
    * handler. The claim is released if the handler throws or responds non-2xx.
    * The store must offer an atomic claim — see `StripeEventStore`.
    */
-  dedupe?: StripeEventStore | ((c: Context) => StripeEventStore)
+  dedupe?: StripeEventStore | ((c: Context<E>) => StripeEventStore)
   /**
    * Retention for claimed event ids, in seconds. Default: 259200 (3 days —
    * Stripe's maximum retry window).
@@ -115,7 +120,10 @@ export interface StripeWebhookOptions
   dedupeTtlSeconds?: number
 }
 
-const resolveWebhookSecret = async (c: Context, options: StripeWebhookOptions): Promise<string> => {
+const resolveWebhookSecret = async <E extends Env>(
+  c: Context<E>,
+  options: StripeWebhookOptions<E>,
+): Promise<string> => {
   const explicit = typeof options.secret === 'function' ? await options.secret(c) : options.secret
   if (explicit) return explicit
   const secretVar = options.webhookSecretVar ?? DEFAULT_WEBHOOK_SECRET_VAR
@@ -159,12 +167,15 @@ const resolveStripeClient = (c: Context, options: StripeWebhookOptions): Stripe 
  *   `event.id` are acknowledged without re-invoking the handler.
  * - A handler that throws produces a 500 (via Hono's error handling), which
  *   correctly makes Stripe retry the delivery.
+ * - Pass your app's Env (`stripeWebhook<AppEnv>(...)`) to type `c.env` in
+ *   handlers, `secret`, `dedupe` and `onUnhandled`. TypeScript does not infer
+ *   it from `app.post(...)`; without it `c.env` is `any`.
  *
  * @example
  * ```ts
  * app.post(
  *   '/webhook',
- *   stripeWebhook({
+ *   stripeWebhook<AppEnv>({
  *     dedupe: (c) => d1EventStore(c.env.DB), // your atomic StripeEventStore
  *     on: {
  *       'payment_intent.succeeded': (event) => {
@@ -178,7 +189,9 @@ const resolveStripeClient = (c: Context, options: StripeWebhookOptions): Stripe 
  * )
  * ```
  */
-export const stripeWebhook = (options: StripeWebhookOptions): MiddlewareHandler => {
+export const stripeWebhook = <E extends Env = DefaultEnv>(
+  options: StripeWebhookOptions<E>,
+): MiddlewareHandler<E> => {
   return async (c) => {
     const secret = await resolveWebhookSecret(c, options)
     const stripe = resolveStripeClient(c, options)
@@ -205,7 +218,7 @@ export const stripeWebhook = (options: StripeWebhookOptions): MiddlewareHandler 
       // The handler map is typed per event literal; at the dispatch site the
       // event is only known as Stripe.Event, so the narrowed handler signature
       // cannot be proven — but `on` keys are exactly `event.type` values.
-      const handler = options.on[event.type] as StripeWebhookHandler | undefined
+      const handler = options.on[event.type] as StripeWebhookHandler<Stripe.Event, E> | undefined
       result = handler ? await handler(event, c) : await options.onUnhandled?.(event, c)
     } catch (err) {
       await releaseQuietly()

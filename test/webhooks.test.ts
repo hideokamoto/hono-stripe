@@ -1,6 +1,6 @@
 import { type Context, Hono } from 'hono'
 import type Stripe from 'stripe'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { memoryEventStore } from '../src/dedupe'
 import { __resetCaches } from '../src/runtime'
 import { createTestEvent, createWebhookRequest } from '../src/testing'
@@ -215,6 +215,41 @@ describe('stripeWebhook', () => {
     )
     const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
     expect(res.status).toBe(200)
+  })
+
+  it('types c.env from the app Env in handlers and the dedupe factory', async () => {
+    type Db = { name: string }
+    type AppEnv = { Bindings: { DB: Db } }
+    const seen: Db[] = []
+    const store = memoryEventStore()
+    const app = new Hono<AppEnv>().post(
+      '/webhook',
+      stripeWebhook<AppEnv>({
+        apiKey: API_KEY,
+        secret: WEBHOOK_SECRET,
+        dedupe: (c) => {
+          expectTypeOf(c.env.DB).toEqualTypeOf<Db>()
+          seen.push(c.env.DB)
+          return store
+        },
+        on: {
+          'payment_intent.succeeded': (_event, c) => {
+            expectTypeOf(c.env.DB).toEqualTypeOf<Db>()
+            seen.push(c.env.DB)
+          },
+        },
+      }),
+    )
+    const db = { name: 'db' }
+    const req = await createWebhookRequest(
+      createTestEvent('payment_intent.succeeded', { id: 'pi_1' }),
+      { secret: WEBHOOK_SECRET },
+    )
+
+    const res = await app.request(req, undefined, { DB: db })
+
+    expect(res.status).toBe(200)
+    expect(seen).toEqual([db, db])
   })
 
   it('uses c.var.stripe when stripeMiddleware has run', async () => {
