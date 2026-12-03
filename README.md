@@ -146,8 +146,13 @@ app.post('/webhook', stripeWebhook({
 ```
 
 The Stripe client for verification comes from `c.var.stripe` when
-`stripeMiddleware()` has run; otherwise `stripeWebhook` builds one from
-`apiKey` / `STRIPE_SECRET_KEY` (verification is local HMAC — no API call).
+`stripeMiddleware()` has run; otherwise `stripeWebhook` and
+`verifyStripeSignature` build one from `apiKey` / `STRIPE_SECRET_KEY`
+(verification is local HMAC — no API call).
+
+Pass your app's Env as `stripeWebhook<AppEnv>({ ... })` to type `c.env` in
+handlers, `secret` and `dedupe`. TypeScript does not infer it from
+`app.post(...)`, so without it `c.env` is `any`.
 
 - A handler may `return c.json(...)` / `Response` (sent verbatim) or return
   nothing (`200 { received: true }`).
