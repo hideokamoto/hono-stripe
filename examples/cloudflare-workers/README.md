@@ -59,5 +59,6 @@ pnpm deploy
 - `compatibility_flags = ["nodejs_compat"]` is enabled for the Stripe SDK. On
   Workers, `hono-stripe` applies `Stripe.createFetchHttpClient()` automatically.
 - The example dedupes webhook deliveries with `memoryEventStore` (per-isolate,
-  dev-grade). For production use a store with an atomic `claim` (D1, a Durable
-  Object, …); Workers KV is eventually consistent and is not suitable.
+  dev-grade). For production use a store with an atomic `claim`
+  (`d1EventStore` on D1, a Durable Object, …); Workers KV is eventually
+  consistent and is not suitable.

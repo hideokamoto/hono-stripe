@@ -10,8 +10,9 @@ description: Runtime notes for Cloudflare Workers, Node, and production hardenin
   Node's HTTP stack.
 - Webhook verification uses `constructEventAsync` (WebCrypto) — the sync
   `constructEvent` does not work on Workers.
-- For production webhook dedupe, use a store with an atomic claim (D1, a
-  Durable Object, …) — not Workers KV, which is eventually consistent. See the
+- For production webhook dedupe, use a store with an atomic claim
+  (`d1EventStore` on D1, a Durable Object, …) — not Workers KV, which is
+  eventually consistent. See the
   [webhooks guide](/guides/webhooks/#deduplication-stores).
 
 ```toml

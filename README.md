@@ -36,7 +36,7 @@ import {
   type StripeEnv,
 } from 'hono-stripe'
 import type { StripeClientSecretResponse } from 'hono-stripe/ui'
-import { stripeWebhook } from 'hono-stripe/webhook'
+import { d1EventStore, stripeWebhook } from 'hono-stripe/webhook'
 
 type Bindings = {
   STRIPE_SECRET_KEY: string
@@ -67,7 +67,7 @@ app.post(
   '/api/webhook',
   stripeWebhook({
     // c.env only exists at request time — resolve the store lazily per request.
-    // Your atomic StripeEventStore (D1 example in the webhooks guide).
+    // Atomic claims on D1 (table schema in the webhooks guide).
     dedupe: (c) => d1EventStore(c.env.DB),
     on: {
       'payment_intent.succeeded': (event) => {
@@ -160,7 +160,8 @@ The Stripe client for verification comes from `c.var.stripe` when
 
 ### `StripeEventStore`
 
-Bring your own backend (D1, Upstash, DB) by implementing two methods:
+`d1EventStore(db, { table?, keyPrefix? })` covers Cloudflare D1. For another
+backend (Durable Objects, Upstash, Postgres), implement two methods:
 
 ```ts
 interface StripeEventStore {
@@ -174,8 +175,8 @@ concurrent deliveries of one event run the handler once; the claim is released
 if the handler throws or returns non-2xx. `memoryEventStore()` is provided for
 dev and single-process use. **Workers KV is eventually consistent and cannot
 provide an atomic claim — do not use it for dedupe.** See the
-[webhooks guide](docs/src/content/docs/guides/webhooks.md) for D1 /
-DynamoDB examples. Default retention is 3 days.
+[webhooks guide](docs/src/content/docs/guides/webhooks.md) for the D1 table
+schema and a DynamoDB example. Default retention is 3 days.
 
 ## Testing — `hono-stripe/testing`
 

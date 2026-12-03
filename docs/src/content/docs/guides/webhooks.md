@@ -73,20 +73,48 @@ defense.
 
 | Store | Use for |
 | -- | -- |
+| `d1EventStore(db, options?)` | Cloudflare D1 (production on Workers) |
 | `memoryEventStore()` | Dev, tests, single-process Node |
-| Your own | D1, Durable Objects, DynamoDB, Postgres, Redis… implement the two methods atomically |
+| Your own | Durable Objects, DynamoDB, Postgres, Redis… implement the two methods atomically |
 
 On Workers, env bindings only exist at request time — pass a factory:
 
 ```ts
+import { d1EventStore, stripeWebhook } from 'hono-stripe/webhook'
+
 stripeWebhook({
-  dedupe: (c) => d1EventStore(c.env.DB), // defined below
+  dedupe: (c) => d1EventStore(c.env.DB),
   // ...
 })
 ```
 
 Default retention is 3 days (`dedupeTtlSeconds`), matching Stripe's retry
 window.
+
+### D1
+
+`d1EventStore` claims an event with one upsert statement, which SQLite runs
+atomically: it inserts the id, or takes over a row whose claim has expired,
+and leaves a live claim untouched. Create its table once, for example in a D1
+migration:
+
+```sql
+CREATE TABLE IF NOT EXISTS stripe_events (
+  id TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);
+```
+
+Options:
+
+- `table` (default `stripe_events`) names another table with the same
+  columns. It must be a plain SQL identifier; anything else throws.
+- `keyPrefix` (default `stripe:evt:`) is prepended to each stored event id.
+
+Expired rows are replaced when the same event id is claimed again but are
+never deleted. To keep the table small, prune it on a schedule (a Cron
+Trigger, for example) with
+`DELETE FROM stripe_events WHERE expires_at <= unixepoch()`.
 
 ### Custom store examples
 
@@ -131,34 +159,6 @@ const dynamoEventStore = (client: DynamoDBClient, table: string): StripeEventSto
       Key: { id: { S: `stripe:evt:${eventId}` } },
     }))
   },
-})
-```
-
-**D1** (Cloudflare's SQLite — a single-statement upsert is atomic):
-
-```ts
-const d1EventStore = (db: D1Database): StripeEventStore => ({
-  // CREATE TABLE stripe_events (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)
-  claim: async (eventId, ttlSeconds) => {
-    // Inserts a new row, or takes over an expired one; a live row is untouched.
-    const res = await db
-      .prepare(
-        `INSERT INTO stripe_events (id, expires_at) VALUES (?, unixepoch() + ?)
-         ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at
-         WHERE stripe_events.expires_at <= unixepoch()`,
-      )
-      .bind(`stripe:evt:${eventId}`, ttlSeconds)
-      .run()
-    return res.meta.changes > 0
-  },
-  release: async (eventId) => {
-    await db.prepare('DELETE FROM stripe_events WHERE id = ?').bind(`stripe:evt:${eventId}`).run()
-  },
-})
-
-stripeWebhook({
-  dedupe: (c) => d1EventStore(c.env.DB),
-  // ...
 })
 ```
 

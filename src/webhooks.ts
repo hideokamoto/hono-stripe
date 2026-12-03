@@ -5,8 +5,8 @@ import type { StripeEventStore } from './dedupe'
 import type { VerifyStripeSignatureOptions } from './webhook'
 import { constructVerifiedEvent, resolveStripeClient, verifyStripeSignature } from './webhook'
 
-export type { StripeEventStore } from './dedupe'
-export { memoryEventStore } from './dedupe'
+export type { D1DatabaseLike, D1EventStoreOptions, StripeEventStore } from './dedupe'
+export { d1EventStore, memoryEventStore } from './dedupe'
 export type { VerifyStripeSignatureOptions }
 export { verifyStripeSignature }
 
@@ -137,7 +137,7 @@ const resolveWebhookSecret = async <E extends Env>(
  * app.post(
  *   '/webhook',
  *   stripeWebhook<AppEnv>({
- *     dedupe: (c) => d1EventStore(c.env.DB), // your atomic StripeEventStore
+ *     dedupe: (c) => d1EventStore(c.env.DB),
  *     on: {
  *       'payment_intent.succeeded': (event) => {
  *         console.log('paid', event.data.object.id)
