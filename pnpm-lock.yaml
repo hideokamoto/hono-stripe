@@ -38,7 +38,7 @@ importers:
         version: 11.2.0
       stripe:
         specifier: ^22.2.1
-        version: 22.2.1(@types/node@22.19.21)
+        version: 22.6.2(@types/node@22.19.21)
       tsup:
         specifier: ^8.5.1
         version: 8.5.1(jiti@2.7.0)(postcss@8.5.34)(typescript@6.0.3)(yaml@2.9.1)
@@ -87,7 +87,7 @@ importers:
         version: link:../..
       stripe:
         specifier: ^22.2.1
-        version: 22.2.1(@types/node@22.19.21)
+        version: 22.6.2(@types/node@24.19.0)
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20260610.1
@@ -2893,8 +2893,8 @@ packages:
     resolution: {integrity: sha512-bQG7iNrfBEr7Nl6qrjRUXRzt3j04mdAyhitUlglUSRMwxpltf0+sltUtuVbuku2qI2EBEjJX9cdiaPAa5U7iuw==}
     engines: {node: '>= 18.0.0'}
 
-  stripe@22.2.1:
-    resolution: {integrity: sha512-ULAtq25USBEx3yeN5zimEkfYVFETVMP5om25Ryr8ol11P62imaCZLBIEW78T7zm7Wg3wnZi+80S72yf3LCpNhw==}
+  stripe@22.6.2:
+    resolution: {integrity: sha512-PwRE2scocvXqDKPiskMa5vRJEAEkq46W69XyUYmAwrNSLr675lQnfqLwnsndAWizwgihOWw/irLmoFRo3ez7ew==}
     engines: {node: '>=18'}
     peerDependencies:
       '@types/node': '>=18'
@@ -6001,9 +6001,13 @@ snapshots:
 
   stripe-decline-codes@0.2.0: {}
 
-  stripe@22.2.1(@types/node@22.19.21):
+  stripe@22.6.2(@types/node@22.19.21):
     optionalDependencies:
       '@types/node': 22.19.21
+
+  stripe@22.6.2(@types/node@24.19.0):
+    optionalDependencies:
+      '@types/node': 24.19.0
 
   sucrase@3.35.1:
     dependencies:
