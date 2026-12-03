@@ -34,6 +34,20 @@ app.post('/api/payment-intent', async (c) => {
 })
 ```
 
+Pass `body` to POST JSON to the endpoint. Use it for a key the server looks
+up and verifies, such as a cart id. Never send an amount or price from the
+browser: the server decides what to charge.
+
+```tsx
+<StripePaymentForm endpoint="/api/payment-intent" body={{ cartId }} />
+```
+
+If the request fails (a network error or a non-2xx response), the form shows
+a `role="alert"` paragraph (id `<id>-error`) below the element. Its text is
+the response's `error.userMessage` when the endpoint answers with a
+`stripeErrorHandler` body, and `errorMessage` otherwise. The error is still
+thrown, so it also appears in the browser console.
+
 ## SSR mode
 
 Create the secret in the same request and skip the client fetch entirely:
@@ -64,6 +78,8 @@ Uses `checkout-session-client-secret` — pair with
 | Prop | Type | Notes |
 | -- | -- | -- |
 | `endpoint` | `string` | POST → `StripeClientSecretResponse` (`{ clientSecret, publishableKey? }`). Required unless `clientSecret` set |
+| `body` | `unknown` | Endpoint mode: JSON request body, sent with `content-type: application/json`. A server-verified lookup key (e.g. a cart id), never an amount |
+| `errorMessage` | `string` | Endpoint mode: alert text when the request fails without an `error.userMessage`. Default `'Payment form failed to load. Please try again.'` |
 | `clientSecret` | `string` | SSR mode — rendered as an element attribute |
 | `publishableKey` | `string` | `pk_...`; in endpoint mode it's a fallback for the response |
 | `intent` | `'payment' \| 'checkout'` | Default `'payment'` |

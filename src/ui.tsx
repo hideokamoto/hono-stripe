@@ -66,6 +66,20 @@ export interface StripePaymentFormProps {
    */
   endpoint?: string
   /**
+   * JSON body for the `endpoint` POST, sent with
+   * `content-type: application/json`. Use it for a server-side lookup key such
+   * as a cart id, which the server must verify. Never send an amount or price:
+   * the server decides those.
+   */
+  body?: unknown
+  /**
+   * Text for the form's `role="alert"` element (id `<id>-error`) when the
+   * `endpoint` request fails and the response carries no `error.userMessage`
+   * (which `stripeErrorHandler` sends for card declines). Default:
+   * `'Payment form failed to load. Please try again.'`
+   */
+  errorMessage?: string
+  /**
    * A `client_secret` created during SSR (via `getStripe(c)` in the same
    * request). When set, no fetch is made and the secret is rendered as an
    * element attribute directly.
@@ -121,7 +135,10 @@ export const StripePaymentForm: FC<StripePaymentFormProps> = (props) => {
       />
       <StripeElementsScript src={props.src} />
       {props.endpoint ? (
-        <script type="module" dangerouslySetInnerHTML={{ __html: bootstrapScript(id, props) }} />
+        <>
+          <p id={`${id}-error`} role="alert" hidden />
+          <script type="module" dangerouslySetInnerHTML={{ __html: bootstrapScript(id, props) }} />
+        </>
       ) : null}
     </>
   )
@@ -133,11 +150,23 @@ const jsLiteral = (value: unknown): string => JSON.stringify(value).replace(/</g
 const bootstrapScript = (id: string, props: StripePaymentFormProps): string => {
   const secretProp =
     props.intent === 'checkout' ? 'checkoutSessionClientSecret' : 'intentClientSecret'
-  const fallbackKey = jsLiteral(props.publishableKey ?? null)
-  return `const res = await fetch(${jsLiteral(props.endpoint)}, { method: 'POST' });
+  const jsonBody =
+    props.body === undefined
+      ? ''
+      : `, headers: { 'content-type': 'application/json' }, body: ${jsLiteral(JSON.stringify(props.body))}`
+  return `let data;
+try {
+const res = await fetch(${jsLiteral(props.endpoint)}, { method: 'POST'${jsonBody} });
+data = await res.json().catch(() => null);
 if (!res.ok) throw new Error('[hono-stripe] payment endpoint failed: ' + res.status);
-const data = await res.json();
 const el = document.getElementById(${jsLiteral(id)});
-el.publishableKey = data.publishableKey ?? ${fallbackKey};
-el.${secretProp} = data.clientSecret;`
+el.publishableKey = data.publishableKey ?? ${jsLiteral(props.publishableKey ?? null)};
+el.${secretProp} = data.clientSecret;
+} catch (err) {
+const alert = document.getElementById(${jsLiteral(`${id}-error`)});
+const msg = data?.error?.userMessage;
+alert.textContent = typeof msg === 'string' && msg ? msg : ${jsLiteral(props.errorMessage ?? 'Payment form failed to load. Please try again.')};
+alert.hidden = false;
+throw err;
+}`
 }

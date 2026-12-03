@@ -231,7 +231,11 @@ Two modes:
 - **`endpoint`**: the browser POSTs to your endpoint and assigns the returned
   `clientSecret` to the element (e.g. a PaymentIntent or Checkout Session
   created via `getStripe(c)` above). Type the response body with
-  `satisfies StripeClientSecretResponse`, as in the quick start.
+  `satisfies StripeClientSecretResponse`, as in the quick start. `body` is
+  POSTed as JSON: use it for a key the server looks up and verifies, such as
+  a cart id, never for an amount. If the request fails, a `role="alert"`
+  element shows the response's `error.userMessage` (as `stripeErrorHandler`
+  sends) or else `errorMessage`.
 - **`clientSecret`**: pass a secret created during SSR — rendered as an element
   attribute, no client-side fetch.
 
