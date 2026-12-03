@@ -30,6 +30,7 @@ versions.
 ```ts
 import { Hono } from 'hono'
 import { stripeMiddleware, getStripe, stripeErrorHandler, type StripeEnv } from 'hono-stripe'
+import type { StripeClientSecretResponse } from 'hono-stripe/ui'
 import { stripeWebhook } from 'hono-stripe/webhook'
 
 const app = new Hono<StripeEnv>()
@@ -45,7 +46,8 @@ app.use(stripeMiddleware())
 app.post('/api/payment-intent', async (c) => {
   // Decide the amount on the server — never trust the client.
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 
 app.post(

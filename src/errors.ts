@@ -140,7 +140,9 @@ export interface StripeErrorHandlerOptions {
   locale?: Locale | ((c: Context) => Locale | undefined)
   /**
    * Called for errors that are NOT `StripeError` (after HTTPException
-   * passthrough). Default: generic `500 { error: { type: 'internal_error' } }`.
+   * passthrough). Default: `console.error(err)` (as Hono's own default
+   * `onError` does), then a generic `500 { error: { type: 'internal_error' } }`
+   * that hides the message from the client.
    */
   fallback?: (err: Error, c: Context) => Response | Promise<Response>
 }
@@ -173,6 +175,10 @@ export const stripeErrorHandler = (options?: StripeErrorHandlerOptions): ErrorHa
       return stripeErrorResponse(c, err, locale)
     }
     if (options?.fallback) return options.fallback(err, c)
+    // The sanitized body hides the error from the client, so log it the way
+    // Hono's default handler would; otherwise misconfiguration (a missing key or
+    // middleware) leaves no trace at all.
+    console.error(err)
     return json(c, 500, {
       error: { type: 'internal_error', message: 'Internal server error' },
     })

@@ -1,18 +1,57 @@
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import type Stripe from 'stripe'
-import { getStripe } from './context'
-import { getCryptoProvider, shouldUseFetchHttpClient } from './runtime'
+import { requireEnvValue } from './context'
+import { getCryptoProvider, getStripeClient, shouldUseFetchHttpClient } from './runtime'
+import type { StripeMiddlewareOptions } from './types'
 
 const DEFAULT_SIGNATURE_HEADER = 'stripe-signature'
+const DEFAULT_API_KEY_VAR = 'STRIPE_SECRET_KEY'
 
-export interface VerifyStripeSignatureOptions {
+export interface VerifyStripeSignatureOptions
+  extends Pick<StripeMiddlewareOptions, 'apiVersion' | 'config'> {
   /** Webhook signing secret (`whsec_...`). */
   secret: string
   /** Header carrying the signature. Default: `stripe-signature`. */
   signatureHeader?: string
   /** Allowed timestamp tolerance in seconds. Defaults to Stripe's value (300s). */
   tolerance?: number
+  /**
+   * API key used to build a Stripe client for signature verification when no
+   * client is on the context. Falls back to the env binding / `process.env` key
+   * named by {@link VerifyStripeSignatureOptions.apiKeyVar}. Unnecessary when
+   * `stripeMiddleware()` runs first.
+   */
+  apiKey?: string
+  /**
+   * Env binding / `process.env` key holding the API key for the verification
+   * client. Default: `STRIPE_SECRET_KEY`.
+   */
+  apiKeyVar?: string
+}
+
+type VerificationClientOptions = Pick<
+  VerifyStripeSignatureOptions,
+  'apiKey' | 'apiKeyVar' | 'apiVersion' | 'config'
+>
+
+/**
+ * The Stripe client that verifies a signature: `c.var.stripe` when
+ * `stripeMiddleware()` ran, else one built from `apiKey` / the `apiKeyVar` env
+ * value and kept in the shared client cache. Verification makes no API calls.
+ * @internal
+ */
+export const resolveStripeClient = (c: Context, options: VerificationClientOptions): Stripe => {
+  const existing = c.get('stripe') as Stripe | undefined
+  if (existing) return existing
+  const apiKeyVar = options.apiKeyVar ?? DEFAULT_API_KEY_VAR
+  const apiKey = requireEnvValue(
+    c,
+    options.apiKey,
+    apiKeyVar,
+    `hono-stripe: no Stripe client on context. Register stripeMiddleware(), or pass { apiKey } / set the "${apiKeyVar}" env value so a verification client can be built.`,
+  )
+  return getStripeClient(apiKey, options)
 }
 
 /**
@@ -26,6 +65,11 @@ export interface VerifyStripeSignatureOptions {
  * Node the provider arg is left `undefined` so stripe-node auto-selects its
  * Node crypto provider — passing SubtleCrypto there would needlessly require a
  * global `crypto.subtle`.
+ *
+ * The verifying client is `c.var.stripe` when `stripeMiddleware()` ran before
+ * this call. Otherwise one is built from `apiKey`, else the `apiKeyVar` env
+ * binding / `process.env` value (default `STRIPE_SECRET_KEY`), the same way the
+ * `stripeWebhook` router does.
  *
  * For typed per-event routing and delivery deduplication on top of this
  * primitive, use the `stripeWebhook` middleware from `hono-stripe/webhook`.
@@ -43,10 +87,10 @@ export interface VerifyStripeSignatureOptions {
  * })
  * ```
  */
-export const verifyStripeSignature = (
+export const verifyStripeSignature = async (
   c: Context,
   options: VerifyStripeSignatureOptions,
-): Promise<Stripe.Event> => constructVerifiedEvent(getStripe(c), c, options)
+): Promise<Stripe.Event> => constructVerifiedEvent(resolveStripeClient(c, options), c, options)
 
 /**
  * Verify the request signature against `payload` using the given Stripe client.

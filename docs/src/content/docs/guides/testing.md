@@ -47,7 +47,11 @@ exactly like a forged request would in production.
 
 ### `createTestEvent(type, object, options?)`
 
-Builds a `Stripe.Event`-shaped object around your `data.object`:
+Builds the event a `stripeWebhook` handler receives for `type`, so a fixture
+can also go straight into a handler in a unit test. `object` is a deep-partial
+of the resource (`Stripe.Checkout.Session` below): pass only the fields your
+handler reads. The fixture is not validated against Stripe's schema, so fields
+you omit are `undefined` at runtime even though the type says otherwise.
 
 ```ts
 createTestEvent('checkout.session.completed', {
