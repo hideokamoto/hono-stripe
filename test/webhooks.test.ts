@@ -5,7 +5,7 @@ import { memoryEventStore } from '../src/dedupe'
 import { __resetCaches } from '../src/runtime'
 import { createTestEvent, createWebhookRequest } from '../src/testing'
 import type { StripeEnv } from '../src/types'
-import { stripeWebhook } from '../src/webhooks'
+import { type StripeEventType, stripeWebhook } from '../src/webhooks'
 
 const WEBHOOK_SECRET = 'whsec_test_signing_secret'
 const API_KEY = 'sk_test_123'
@@ -30,12 +30,17 @@ const buildApp = (
     stripeWebhook({ apiKey: API_KEY, secret: WEBHOOK_SECRET, on: {}, ...options }),
   )
 
-const postEvent = async (app: Hono, type: string, object: object, id?: string) =>
+const postEvent = async <K extends StripeEventType>(
+  app: Hono,
+  type: K,
+  object: Parameters<typeof createTestEvent<K>>[1],
+  id?: string,
+) =>
   app.request(
-    await createWebhookRequest(
-      createTestEvent(type as Parameters<typeof createTestEvent>[0], object, id ? { id } : {}),
-      { secret: WEBHOOK_SECRET, url: 'http://localhost/webhook' },
-    ),
+    await createWebhookRequest(createTestEvent(type, object, id ? { id } : {}), {
+      secret: WEBHOOK_SECRET,
+      url: 'http://localhost/webhook',
+    }),
   )
 
 describe('stripeWebhook', () => {

@@ -201,7 +201,7 @@ expect(res.status).toBe(200)
 | Export | Purpose |
 | -- | -- |
 | `signStripePayload(payload, secret, timestamp?)` | `t=...,v1=...` header value; backdate `timestamp` to test tolerance handling |
-| `createTestEvent(type, object, options?)` | `Stripe.Event`-shaped fixture around your `data.object` |
+| `createTestEvent(type, object, options?)` | The typed event a `stripeWebhook` handler receives for `type`; `object` is a deep-partial of the resource |
 | `createWebhookRequest(event \| payload, { secret, url?, timestamp? })` | `Request` with a valid signature, ready for `app.request()` or `fetch` |
 
 ## Payment UI — `hono-stripe/ui`
