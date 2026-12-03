@@ -1,11 +1,9 @@
 import type { Context, Env, MiddlewareHandler } from 'hono'
-import { env } from 'hono/adapter'
 import type Stripe from 'stripe'
+import { requireEnvValue } from './context'
 import type { StripeEventStore } from './dedupe'
-import { getStripeClient } from './runtime'
-import type { StripeMiddlewareOptions } from './types'
 import type { VerifyStripeSignatureOptions } from './webhook'
-import { constructVerifiedEvent, verifyStripeSignature } from './webhook'
+import { constructVerifiedEvent, resolveStripeClient, verifyStripeSignature } from './webhook'
 
 export type { StripeEventStore } from './dedupe'
 export { memoryEventStore } from './dedupe'
@@ -13,7 +11,6 @@ export type { VerifyStripeSignatureOptions }
 export { verifyStripeSignature }
 
 const DEFAULT_WEBHOOK_SECRET_VAR = 'STRIPE_WEBHOOK_SECRET'
-const DEFAULT_API_KEY_VAR = 'STRIPE_SECRET_KEY'
 // Stripe retries deliveries for up to ~3 days; keep processed ids that long.
 const DEFAULT_DEDUPE_TTL_SECONDS = 3 * 24 * 60 * 60
 
@@ -64,7 +61,7 @@ export type StripeWebhookHandlers<E extends Env = DefaultEnv> = {
 }
 
 export interface StripeWebhookOptions<E extends Env = DefaultEnv>
-  extends Pick<StripeMiddlewareOptions, 'apiVersion' | 'config'> {
+  extends Omit<VerifyStripeSignatureOptions, 'secret'> {
   /**
    * Webhook signing secret (`whsec_...`). A string, or a function called per
    * request (e.g. to read a per-tenant secret). Falls back to the env binding /
@@ -76,22 +73,6 @@ export interface StripeWebhookOptions<E extends Env = DefaultEnv>
    * Default: `STRIPE_WEBHOOK_SECRET`. Ignored when `secret` is set.
    */
   webhookSecretVar?: string
-  /**
-   * API key used to build a Stripe client for signature verification when no
-   * client is on the context. Falls back to the env binding / `process.env` key
-   * named by {@link StripeWebhookOptions.apiKeyVar}. Unnecessary when
-   * `stripeMiddleware()` runs before this middleware.
-   */
-  apiKey?: string
-  /**
-   * Env binding / `process.env` key holding the API key for the verification
-   * client. Default: `STRIPE_SECRET_KEY`.
-   */
-  apiKeyVar?: string
-  /** Header carrying the signature. Default: `stripe-signature`. */
-  signatureHeader?: string
-  /** Allowed timestamp tolerance in seconds. Defaults to Stripe's value (300s). */
-  tolerance?: number
   /** Typed per-event-type handlers. */
   on: StripeWebhookHandlers<E>
   /**
@@ -125,33 +106,13 @@ const resolveWebhookSecret = async <E extends Env>(
   options: StripeWebhookOptions<E>,
 ): Promise<string> => {
   const explicit = typeof options.secret === 'function' ? await options.secret(c) : options.secret
-  if (explicit) return explicit
   const secretVar = options.webhookSecretVar ?? DEFAULT_WEBHOOK_SECRET_VAR
-  const fromEnv = env<Record<string, string | undefined>>(c)[secretVar]
-  if (!fromEnv) {
-    throw new Error(
-      `hono-stripe: webhook signing secret not found. Pass { secret } or set the "${secretVar}" env binding / process.env value.`,
-    )
-  }
-  return fromEnv
-}
-
-/**
- * Signature verification needs a Stripe client but no network access, so when
- * `stripeMiddleware()` has not run we lazily build one from `apiKey` /
- * `STRIPE_SECRET_KEY` (cached in the shared client cache).
- */
-const resolveStripeClient = (c: Context, options: StripeWebhookOptions): Stripe => {
-  const existing = c.get('stripe') as Stripe | undefined
-  if (existing) return existing
-  const apiKeyVar = options.apiKeyVar ?? DEFAULT_API_KEY_VAR
-  const apiKey = options.apiKey ?? env<Record<string, string | undefined>>(c)[apiKeyVar]
-  if (!apiKey) {
-    throw new Error(
-      `hono-stripe: no Stripe client on context. Register stripeMiddleware(), or pass { apiKey } / set the "${apiKeyVar}" env value so a verification client can be built.`,
-    )
-  }
-  return getStripeClient(apiKey, { apiVersion: options.apiVersion, config: options.config })
+  return requireEnvValue(
+    c,
+    explicit,
+    secretVar,
+    `hono-stripe: webhook signing secret not found. Pass { secret } or set the "${secretVar}" env binding / process.env value.`,
+  )
 }
 
 /**
