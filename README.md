@@ -35,7 +35,8 @@ import {
   stripeErrorHandler,
   type StripeEnv,
 } from 'hono-stripe'
-import { stripeWebhook } from 'hono-stripe/webhook'
+import type { StripeClientSecretResponse } from 'hono-stripe/ui'
+import { d1EventStore, stripeWebhook } from 'hono-stripe/webhook'
 
 type Bindings = {
   STRIPE_SECRET_KEY: string
@@ -56,7 +57,8 @@ app.post('/api/payment-intent', async (c) => {
   // Decide the amount on the server (e.g. from a price id / cart lookup),
   // never trust an amount sent by the client.
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 
 // Verify + route + dedupe in one middleware. `event.data.object` is typed
@@ -65,7 +67,7 @@ app.post(
   '/api/webhook',
   stripeWebhook({
     // c.env only exists at request time — resolve the store lazily per request.
-    // Your atomic StripeEventStore (D1 example in the webhooks guide).
+    // Atomic claims on D1 (table schema in the webhooks guide).
     dedupe: (c) => d1EventStore(c.env.DB),
     on: {
       'payment_intent.succeeded': (event) => {
@@ -94,13 +96,15 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { stripeMiddleware, getStripe, type StripeEnv } from 'hono-stripe'
+import type { StripeClientSecretResponse } from 'hono-stripe/ui'
 
 const app = new Hono<StripeEnv>()
 app.use(stripeMiddleware()) // reads process.env.STRIPE_SECRET_KEY
 
 app.post('/api/payment-intent', async (c) => {
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 
 serve(app)
@@ -142,8 +146,13 @@ app.post('/webhook', stripeWebhook({
 ```
 
 The Stripe client for verification comes from `c.var.stripe` when
-`stripeMiddleware()` has run; otherwise `stripeWebhook` builds one from
-`apiKey` / `STRIPE_SECRET_KEY` (verification is local HMAC — no API call).
+`stripeMiddleware()` has run; otherwise `stripeWebhook` and
+`verifyStripeSignature` build one from `apiKey` / `STRIPE_SECRET_KEY`
+(verification is local HMAC — no API call).
+
+Pass your app's Env as `stripeWebhook<AppEnv>({ ... })` to type `c.env` in
+handlers, `secret` and `dedupe`. TypeScript does not infer it from
+`app.post(...)`, so without it `c.env` is `any`.
 
 - A handler may `return c.json(...)` / `Response` (sent verbatim) or return
   nothing (`200 { received: true }`).
@@ -156,7 +165,8 @@ The Stripe client for verification comes from `c.var.stripe` when
 
 ### `StripeEventStore`
 
-Bring your own backend (D1, Upstash, DB) by implementing two methods:
+`d1EventStore(db, { table?, keyPrefix? })` covers Cloudflare D1. For another
+backend (Durable Objects, Upstash, Postgres), implement two methods:
 
 ```ts
 interface StripeEventStore {
@@ -170,8 +180,8 @@ concurrent deliveries of one event run the handler once; the claim is released
 if the handler throws or returns non-2xx. `memoryEventStore()` is provided for
 dev and single-process use. **Workers KV is eventually consistent and cannot
 provide an atomic claim — do not use it for dedupe.** See the
-[webhooks guide](docs/src/content/docs/guides/webhooks.md) for D1 /
-DynamoDB examples. Default retention is 3 days.
+[webhooks guide](docs/src/content/docs/guides/webhooks.md) for the D1 table
+schema and a DynamoDB example. Default retention is 3 days.
 
 ## Testing — `hono-stripe/testing`
 
@@ -201,7 +211,7 @@ expect(res.status).toBe(200)
 | Export | Purpose |
 | -- | -- |
 | `signStripePayload(payload, secret, timestamp?)` | `t=...,v1=...` header value; backdate `timestamp` to test tolerance handling |
-| `createTestEvent(type, object, options?)` | `Stripe.Event`-shaped fixture around your `data.object` |
+| `createTestEvent(type, object, options?)` | The typed event a `stripeWebhook` handler receives for `type`; `object` is a deep-partial of the resource |
 | `createWebhookRequest(event \| payload, { secret, url?, timestamp? })` | `Request` with a valid signature, ready for `app.request()` or `fetch` |
 
 ## Billing — `hono-stripe/billing`
@@ -261,7 +271,7 @@ import { StripePaymentForm } from 'hono-stripe/ui'
 
 app.get('/', (c) =>
   c.html(<StripePaymentForm
-    endpoint="/api/payment-intent"   // POST → { clientSecret, publishableKey? }
+    endpoint="/api/payment-intent"   // POST → StripeClientSecretResponse
     publishableKey={c.env.STRIPE_PUBLISHABLE_KEY}
   />)
 )
@@ -271,7 +281,12 @@ Two modes:
 
 - **`endpoint`**: the browser POSTs to your endpoint and assigns the returned
   `clientSecret` to the element (e.g. a PaymentIntent or Checkout Session
-  created via `getStripe(c)` above).
+  created via `getStripe(c)` above). Type the response body with
+  `satisfies StripeClientSecretResponse`, as in the quick start. `body` is
+  POSTed as JSON: use it for a key the server looks up and verifies, such as
+  a cart id, never for an amount. If the request fails, a `role="alert"`
+  element shows the response's `error.userMessage` (as `stripeErrorHandler`
+  sends) or else `errorMessage`.
 - **`clientSecret`**: pass a secret created during SSR — rendered as an element
   attribute, no client-side fetch.
 
@@ -345,7 +360,7 @@ from [stripe-decline-codes](https://github.com/hideokamoto/stripe-decline-codes)
 | Other `StripeError` with 4xx `statusCode` | that status | |
 | Other `StripeError` | 502 | |
 | `HTTPException` | untouched | pass-through |
-| Anything else | 500 | or `options.fallback(err, c)` |
+| Anything else | 500 | generic body; the error is logged with `console.error`. Or `options.fallback(err, c)` |
 
 ### `getStripe(c)`
 

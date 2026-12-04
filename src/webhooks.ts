@@ -1,21 +1,23 @@
-import type { Context, MiddlewareHandler } from 'hono'
-import { env } from 'hono/adapter'
+import type { Context, Env, MiddlewareHandler } from 'hono'
 import type Stripe from 'stripe'
+import { requireEnvValue } from './context'
 import type { StripeEventStore } from './dedupe'
-import { getStripeClient } from './runtime'
-import type { StripeMiddlewareOptions } from './types'
 import type { VerifyStripeSignatureOptions } from './webhook'
-import { constructVerifiedEvent, verifyStripeSignature } from './webhook'
+import { constructVerifiedEvent, resolveStripeClient, verifyStripeSignature } from './webhook'
 
-export type { StripeEventStore } from './dedupe'
-export { memoryEventStore } from './dedupe'
+export type { D1DatabaseLike, D1EventStoreOptions, StripeEventStore } from './dedupe'
+export { d1EventStore, memoryEventStore } from './dedupe'
 export type { VerifyStripeSignatureOptions }
 export { verifyStripeSignature }
 
 const DEFAULT_WEBHOOK_SECRET_VAR = 'STRIPE_WEBHOOK_SECRET'
-const DEFAULT_API_KEY_VAR = 'STRIPE_SECRET_KEY'
 // Stripe retries deliveries for up to ~3 days; keep processed ids that long.
 const DEFAULT_DEDUPE_TTL_SECONDS = 3 * 24 * 60 * 60
+
+// Hono's own `Context` defaults its Env to `any`; matching it keeps untyped
+// `c.env.X` access compiling when no Env is passed.
+// biome-ignore lint/suspicious/noExplicitAny: matches Hono's Env default
+type DefaultEnv = any
 
 /** All event type literals known to the installed stripe SDK. */
 export type StripeEventType = Stripe.Event['type']
@@ -34,10 +36,10 @@ export type TypedStripeEvent<K extends StripeEventType> = [
   ? Stripe.Event
   : Extract<Stripe.Event, { type: K }>
 
-export type StripeWebhookHandler<E extends Stripe.Event = Stripe.Event> = (
-  event: E,
-  c: Context,
-) => void | Response | Promise<void | Response>
+export type StripeWebhookHandler<
+  Ev extends Stripe.Event = Stripe.Event,
+  E extends Env = DefaultEnv,
+> = (event: Ev, c: Context<E>) => void | Response | Promise<void | Response>
 
 /**
  * Per-event-type handlers. `event.data.object` is narrowed for every event
@@ -54,8 +56,8 @@ export type StripeWebhookHandler<E extends Stripe.Event = Stripe.Event> = (
  * })
  * ```
  */
-export type StripeWebhookHandlers = {
-  [K in StripeEventType]?: StripeWebhookHandler<TypedStripeEvent<K>>
+export type StripeWebhookHandlers<E extends Env = DefaultEnv> = {
+  [K in StripeEventType]?: StripeWebhookHandler<TypedStripeEvent<K>, E>
 }
 
 /**
@@ -73,59 +75,45 @@ export type StripeWebhookHandlers = {
  * })
  * ```
  */
-export const mergeWebhookHandlers = (...maps: StripeWebhookHandlers[]): StripeWebhookHandlers => {
-  const merged: Record<string, StripeWebhookHandler | undefined> = {}
+export const mergeWebhookHandlers = <E extends Env = DefaultEnv>(
+  ...maps: StripeWebhookHandlers<E>[]
+): StripeWebhookHandlers<E> => {
+  const merged: Record<string, StripeWebhookHandler<Stripe.Event, E> | undefined> = {}
   for (const map of maps) {
     for (const [key, handler] of Object.entries(map)) {
       const prev = merged[key]
       // Same narrowing caveat as the dispatch site: handlers are keyed by
       // event-type literal, so the merged slot holds a narrowed handler.
-      const next = handler as StripeWebhookHandler | undefined
+      const next = handler as StripeWebhookHandler<Stripe.Event, E> | undefined
       merged[key] = prev
         ? async (event, c) => (await prev(event, c)) ?? (await next?.(event, c))
         : next
     }
   }
-  return merged as StripeWebhookHandlers
+  return merged as StripeWebhookHandlers<E>
 }
 
-export interface StripeWebhookOptions
-  extends Pick<StripeMiddlewareOptions, 'apiVersion' | 'config'> {
+export interface StripeWebhookOptions<E extends Env = DefaultEnv>
+  extends Omit<VerifyStripeSignatureOptions, 'secret'> {
   /**
    * Webhook signing secret (`whsec_...`). A string, or a function called per
    * request (e.g. to read a per-tenant secret). Falls back to the env binding /
    * `process.env` key named by {@link StripeWebhookOptions.webhookSecretVar}.
    */
-  secret?: string | ((c: Context) => string | Promise<string>)
+  secret?: string | ((c: Context<E>) => string | Promise<string>)
   /**
    * Env binding / `process.env` key holding the webhook signing secret.
    * Default: `STRIPE_WEBHOOK_SECRET`. Ignored when `secret` is set.
    */
   webhookSecretVar?: string
-  /**
-   * API key used to build a Stripe client for signature verification when no
-   * client is on the context. Falls back to the env binding / `process.env` key
-   * named by {@link StripeWebhookOptions.apiKeyVar}. Unnecessary when
-   * `stripeMiddleware()` runs before this middleware.
-   */
-  apiKey?: string
-  /**
-   * Env binding / `process.env` key holding the API key for the verification
-   * client. Default: `STRIPE_SECRET_KEY`.
-   */
-  apiKeyVar?: string
-  /** Header carrying the signature. Default: `stripe-signature`. */
-  signatureHeader?: string
-  /** Allowed timestamp tolerance in seconds. Defaults to Stripe's value (300s). */
-  tolerance?: number
   /** Typed per-event-type handlers. */
-  on: StripeWebhookHandlers
+  on: StripeWebhookHandlers<E>
   /**
    * Fallback for verified events with no matching handler in `on`. Default:
    * respond `200 { "received": true }` — the correct acknowledgement for
    * events you don't care about (a non-2xx makes Stripe retry).
    */
-  onUnhandled?: (event: Stripe.Event, c: Context) => Response | Promise<Response>
+  onUnhandled?: (event: Stripe.Event, c: Context<E>) => Response | Promise<Response>
   /**
    * Store for processed event ids — or a function returning one per request.
    * The function form exists because Cloudflare Workers env bindings (KV
@@ -138,7 +126,7 @@ export interface StripeWebhookOptions
    * handler. The claim is released if the handler throws or responds non-2xx.
    * The store must offer an atomic claim — see `StripeEventStore`.
    */
-  dedupe?: StripeEventStore | ((c: Context) => StripeEventStore)
+  dedupe?: StripeEventStore | ((c: Context<E>) => StripeEventStore)
   /**
    * Retention for claimed event ids, in seconds. Default: 259200 (3 days —
    * Stripe's maximum retry window).
@@ -146,35 +134,18 @@ export interface StripeWebhookOptions
   dedupeTtlSeconds?: number
 }
 
-const resolveWebhookSecret = async (c: Context, options: StripeWebhookOptions): Promise<string> => {
+const resolveWebhookSecret = async <E extends Env>(
+  c: Context<E>,
+  options: StripeWebhookOptions<E>,
+): Promise<string> => {
   const explicit = typeof options.secret === 'function' ? await options.secret(c) : options.secret
-  if (explicit) return explicit
   const secretVar = options.webhookSecretVar ?? DEFAULT_WEBHOOK_SECRET_VAR
-  const fromEnv = env<Record<string, string | undefined>>(c)[secretVar]
-  if (!fromEnv) {
-    throw new Error(
-      `hono-stripe: webhook signing secret not found. Pass { secret } or set the "${secretVar}" env binding / process.env value.`,
-    )
-  }
-  return fromEnv
-}
-
-/**
- * Signature verification needs a Stripe client but no network access, so when
- * `stripeMiddleware()` has not run we lazily build one from `apiKey` /
- * `STRIPE_SECRET_KEY` (cached in the shared client cache).
- */
-const resolveStripeClient = (c: Context, options: StripeWebhookOptions): Stripe => {
-  const existing = c.get('stripe') as Stripe | undefined
-  if (existing) return existing
-  const apiKeyVar = options.apiKeyVar ?? DEFAULT_API_KEY_VAR
-  const apiKey = options.apiKey ?? env<Record<string, string | undefined>>(c)[apiKeyVar]
-  if (!apiKey) {
-    throw new Error(
-      `hono-stripe: no Stripe client on context. Register stripeMiddleware(), or pass { apiKey } / set the "${apiKeyVar}" env value so a verification client can be built.`,
-    )
-  }
-  return getStripeClient(apiKey, { apiVersion: options.apiVersion, config: options.config })
+  return requireEnvValue(
+    c,
+    explicit,
+    secretVar,
+    `hono-stripe: webhook signing secret not found. Pass { secret } or set the "${secretVar}" env binding / process.env value.`,
+  )
 }
 
 /**
@@ -190,13 +161,16 @@ const resolveStripeClient = (c: Context, options: StripeWebhookOptions): Stripe 
  *   `event.id` are acknowledged without re-invoking the handler.
  * - A handler that throws produces a 500 (via Hono's error handling), which
  *   correctly makes Stripe retry the delivery.
+ * - Pass your app's Env (`stripeWebhook<AppEnv>(...)`) to type `c.env` in
+ *   handlers, `secret`, `dedupe` and `onUnhandled`. TypeScript does not infer
+ *   it from `app.post(...)`; without it `c.env` is `any`.
  *
  * @example
  * ```ts
  * app.post(
  *   '/webhook',
- *   stripeWebhook({
- *     dedupe: (c) => d1EventStore(c.env.DB), // your atomic StripeEventStore
+ *   stripeWebhook<AppEnv>({
+ *     dedupe: (c) => d1EventStore(c.env.DB),
  *     on: {
  *       'payment_intent.succeeded': (event) => {
  *         console.log('paid', event.data.object.id)
@@ -209,7 +183,9 @@ const resolveStripeClient = (c: Context, options: StripeWebhookOptions): Stripe 
  * )
  * ```
  */
-export const stripeWebhook = (options: StripeWebhookOptions): MiddlewareHandler => {
+export const stripeWebhook = <E extends Env = DefaultEnv>(
+  options: StripeWebhookOptions<E>,
+): MiddlewareHandler<E> => {
   return async (c) => {
     const secret = await resolveWebhookSecret(c, options)
     const stripe = resolveStripeClient(c, options)
@@ -236,7 +212,7 @@ export const stripeWebhook = (options: StripeWebhookOptions): MiddlewareHandler 
       // The handler map is typed per event literal; at the dispatch site the
       // event is only known as Stripe.Event, so the narrowed handler signature
       // cannot be proven — but `on` keys are exactly `event.type` values.
-      const handler = options.on[event.type] as StripeWebhookHandler | undefined
+      const handler = options.on[event.type] as StripeWebhookHandler<Stripe.Event, E> | undefined
       result = handler ? await handler(event, c) : await options.onUnhandled?.(event, c)
     } catch (err) {
       await releaseQuietly()

@@ -1,6 +1,8 @@
+import { Hono } from 'hono'
 import Stripe from 'stripe'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { createTestEvent, createWebhookRequest, signStripePayload } from '../src/testing'
+import type { StripeWebhookHandler, TypedStripeEvent } from '../src/webhooks'
 
 const SECRET = 'whsec_test_signing_secret'
 // constructEventAsync performs HMAC verification locally — no network needed.
@@ -35,6 +37,26 @@ describe('createTestEvent', () => {
     expect(event.data.object).toEqual({ id: 'pi_1', amount: 1400 })
     expect(event.id).toMatch(/^evt_test_/)
     expect(event.livemode).toBe(false)
+  })
+
+  it('returns the event type a webhook handler receives', async () => {
+    const amounts: number[] = []
+    const handler: StripeWebhookHandler<TypedStripeEvent<'payment_intent.succeeded'>> = (event) => {
+      expectTypeOf(event.data.object.amount).toEqualTypeOf<number>()
+      amounts.push(event.data.object.amount)
+    }
+    const event = createTestEvent('payment_intent.succeeded', { id: 'pi_1', amount: 1400 })
+    const app = new Hono().get('/', async (c) => (await handler(event, c)) ?? c.text('ok'))
+
+    await app.request('/')
+
+    expectTypeOf(event).toEqualTypeOf<TypedStripeEvent<'payment_intent.succeeded'>>()
+    expect(amounts).toEqual([1400])
+  })
+
+  it('rejects fixture fields whose type does not match the resource', () => {
+    // @ts-expect-error amount is a number on Stripe.PaymentIntent
+    createTestEvent('payment_intent.succeeded', { amount: '1400' })
   })
 })
 
