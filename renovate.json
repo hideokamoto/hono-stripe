@@ -1,11 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>hideokamoto/renovate-config"],
-  "packageRules": [
-    {
-      "description": "Every dependency update changes the shared pnpm-lock.yaml, and a main push that touches it deploys the documentation site, so no update merges by itself here.",
-      "matchPackageNames": ["*"],
-      "automerge": false
-    }
-  ]
+  "extends": ["github>hideokamoto/renovate-config"]
 }

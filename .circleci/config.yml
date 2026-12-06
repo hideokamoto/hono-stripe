@@ -22,14 +22,14 @@
 version: 2.1
 
 orbs:
-  gh: circleci/github-cli@2.7.2
+  gh: circleci/github-cli@3.0.1
 
 executors:
   node:
     docker:
       # Same image/digest as circleci-configurations workflows/validation/npm.yaml.
       # Update tag and digest together: https://hub.docker.com/r/cimg/node/tags
-      - image: cimg/node:24.22.3@sha256:fd58086d53f0713edf07da6e57b383fd386f6199ea82ad546fd4debbf3604b3d
+      - image: cimg/node:24.23.0@sha256:b1f0dd3dd37dc137be1503e26b1aacf5100921ffedfd4263a82e04fc0a951d5f
     resource_class: small
 
 commands:
@@ -56,7 +56,7 @@ commands:
 jobs:
   integration:
     docker:
-      - image: cimg/node:24.22.3@sha256:fd58086d53f0713edf07da6e57b383fd386f6199ea82ad546fd4debbf3604b3d
+      - image: cimg/node:24.23.0@sha256:b1f0dd3dd37dc137be1503e26b1aacf5100921ffedfd4263a82e04fc0a951d5f
       # stripe-mock v0.206.0 (multi-arch index digest). Update tag and digest together:
       # https://hub.docker.com/r/stripe/stripe-mock/tags
       - image: stripe/stripe-mock:v0.206.0@sha256:aeb96b83e87a893d2ac005e363ac01ffa6e59a5ad85b49c155dfc9129de02e78
