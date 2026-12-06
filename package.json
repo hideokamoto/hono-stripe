@@ -92,7 +92,7 @@
   "engines": {
     "node": ">=20"
   },
-  "packageManager": "pnpm@11.7.0",
+  "packageManager": "pnpm@11.29.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/hideokamoto/hono-stripe.git"
