@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import { env } from 'hono/adapter'
 import type Stripe from 'stripe'
 
 /**
@@ -15,4 +16,20 @@ export const getStripe = (c: Context): Stripe => {
     )
   }
   return stripe
+}
+
+/**
+ * Resolve a required setting: `explicit` if set, else the env binding /
+ * `process.env` key `varName`. Throws `message` when neither is set.
+ * @internal
+ */
+export const requireEnvValue = (
+  c: Context,
+  explicit: string | undefined,
+  varName: string,
+  message: string,
+): string => {
+  const value = explicit || env<Record<string, string | undefined>>(c)[varName]
+  if (!value) throw new Error(message)
+  return value
 }

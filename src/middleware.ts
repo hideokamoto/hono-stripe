@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from 'hono'
-import { env } from 'hono/adapter'
+import { requireEnvValue } from './context'
 import { getStripeClient } from './runtime'
 import type { StripeEnv, StripeMiddlewareOptions } from './types'
 
@@ -25,19 +25,13 @@ export const stripeMiddleware = (
   options: StripeMiddlewareOptions = {},
 ): MiddlewareHandler<StripeEnv> => {
   const secretKeyVar = options.secretKeyVar ?? DEFAULT_SECRET_KEY_VAR
+  const missingKey = `hono-stripe: Stripe secret key not found. Pass { apiKey } or set the "${secretKeyVar}" env binding / process.env value.`
   // When apiKey is known at registration time, build the client once and reuse it.
   const staticStripe = options.apiKey ? getStripeClient(options.apiKey, options) : undefined
   return async (c, next) => {
-    let stripe = staticStripe
-    if (!stripe) {
-      const apiKey = env<Record<string, string | undefined>>(c)[secretKeyVar]
-      if (!apiKey) {
-        throw new Error(
-          `hono-stripe: Stripe secret key not found. Pass { apiKey } or set the "${secretKeyVar}" env binding / process.env value.`,
-        )
-      }
-      stripe = getStripeClient(apiKey, options)
-    }
+    const stripe =
+      staticStripe ??
+      getStripeClient(requireEnvValue(c, options.apiKey, secretKeyVar, missingKey), options)
     c.set('stripe', stripe)
     await next()
   }

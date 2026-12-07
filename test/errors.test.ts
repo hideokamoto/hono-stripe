@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import Stripe from 'stripe'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stripeErrorHandler } from '../src/errors'
 
 const makeApp = (
@@ -21,6 +21,10 @@ const cardError = (declineCode: string, message = 'Your card was declined.') =>
     decline_code: declineCode,
     requestId: 'req_123',
   } as never)
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('stripeErrorHandler', () => {
   it('maps StripeCardError → 402 with decline_code', async () => {
@@ -200,17 +204,22 @@ describe('stripeErrorHandler', () => {
     expect(await res.text()).toBe('nope')
   })
 
-  it('returns a generic 500 for non-Stripe errors', async () => {
+  it('logs non-Stripe errors and returns a sanitized 500', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const err = new Error('hono-stripe: Stripe secret key not found.')
     const res = await makeApp(() => {
-      throw new Error('database exploded')
+      throw err
     }).request('/boom')
+
+    expect(consoleError).toHaveBeenCalledWith(err)
     expect(res.status).toBe(500)
-    const text = await res.text()
-    expect(text).toContain('internal_error')
-    expect(text).not.toContain('exploded')
+    expect(await res.json()).toEqual({
+      error: { type: 'internal_error', message: 'Internal server error' },
+    })
   })
 
-  it('delegates non-Stripe errors to options.fallback when given', async () => {
+  it('delegates non-Stripe errors to options.fallback without logging', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     const res = await makeApp(
       () => {
         throw new Error('custom')
@@ -219,6 +228,7 @@ describe('stripeErrorHandler', () => {
     ).request('/boom')
     expect(res.status).toBe(503)
     expect(await res.text()).toBe('handled: custom')
+    expect(consoleError).not.toHaveBeenCalled()
   })
 
   it('uses statusCode for unknown StripeError subclasses with 4xx', async () => {

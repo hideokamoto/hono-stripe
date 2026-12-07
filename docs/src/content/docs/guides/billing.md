@@ -1,4 +1,5 @@
 ---
+
 title: Billing
 description: Local subscription mirror, webhook sync, and plan-gating middleware — a Cashier-style billing layer for Hono.
 ---
@@ -24,10 +25,10 @@ proven to converge under duplicate, out-of-order, and concurrent deliveries.
 
 The store interface is `BillingStore`. Two adapters ship:
 
-| Adapter | Use for |
-| -- | -- |
+| Adapter                                 | Use for                                              |
+| --------------------------------------- | ---------------------------------------------------- |
 | `sqlBillingStore(execute, { dialect })` | Production — atomic guard via SQL (`sqlite` or `pg`) |
-| `memoryBillingStore()` | Dev and tests |
+| `memoryBillingStore()`                  | Dev and tests                                        |
 
 **Cloudflare Workers KV cannot be a correctness-complete mirror** — it has
 no atomic check-and-write and read-after-write is eventually consistent
@@ -52,7 +53,10 @@ const billing = stripeBilling({
   // Any driver — wrap it in the 5-line executor interface:
   store: (c) =>
     sqlBillingStore((sql, params = []) =>
-      c.env.DB.prepare(sql).bind(...params).all().then((r) => r.results),
+      c.env.DB.prepare(sql)
+        .bind(...params)
+        .all()
+        .then((r) => r.results),
     ),
   plans: { pro: 'price_pro_monthly', team: ['price_team_m', 'price_team_y'] },
   user: (c) => c.get('authUser').id, // your auth — package is auth-agnostic
@@ -76,14 +80,17 @@ the application user without an API round-trip.
 ### 4. Wire the webhook
 
 ```ts
-app.post('/webhook', stripeWebhook({
-  dedupe: (c) => kvEventStore(c.env.STRIPE_EVENTS),
-  on: mergeWebhookHandlers(billing.handlers, {
-    'checkout.session.completed': async (event) => {
-      await provisionAccount(event.data.object)
-    },
+app.post(
+  '/webhook',
+  stripeWebhook({
+    dedupe: (c) => kvEventStore(c.env.STRIPE_EVENTS),
+    on: mergeWebhookHandlers(billing.handlers, {
+      'checkout.session.completed': async (event) => {
+        await provisionAccount(event.data.object)
+      },
+    }),
   }),
-}))
+)
 ```
 
 `mergeWebhookHandlers` sequences handlers registered for the same event

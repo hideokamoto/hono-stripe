@@ -3,11 +3,11 @@
 A minimal, full-stack Stripe payment app on **Hono + Cloudflare Workers**, all
 wired through [`hono-stripe`](../../):
 
-| Piece | Module | What it does here |
-| -- | -- | -- |
-| Intent / Session creation | `hono-stripe` | `POST /api/payment-intent`, `POST /api/checkout-session` — direct `stripe` SDK calls on the `c.var.stripe` client injected by `stripeMiddleware()` |
-| Webhook receiving | `hono-stripe/webhook` | `POST /api/webhook` — signature verification, typed per-event routing, delivery dedupe |
-| Payment UI | `hono-stripe/ui` | `<stripe-payment-element>` (stripe-pwa-elements) rendered via `hono/jsx` — no React, no frontend build |
+| Piece                     | Module                | What it does here                                                                                                                                  |
+| ------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Intent / Session creation | `hono-stripe`         | `POST /api/payment-intent`, `POST /api/checkout-session` — direct `stripe` SDK calls on the `c.var.stripe` client injected by `stripeMiddleware()` |
+| Webhook receiving         | `hono-stripe/webhook` | `POST /api/webhook` — signature verification, typed per-event routing, delivery dedupe                                                             |
+| Payment UI                | `hono-stripe/ui`      | `<stripe-payment-element>` (stripe-pwa-elements) rendered via `hono/jsx` — no React, no frontend build                                             |
 
 Two payment flows are included: **Payment Element** (PaymentIntent, on `/`) and
 **Checkout Session** (`/checkout`).
@@ -59,5 +59,6 @@ pnpm deploy
 - `compatibility_flags = ["nodejs_compat"]` is enabled for the Stripe SDK. On
   Workers, `hono-stripe` applies `Stripe.createFetchHttpClient()` automatically.
 - The example dedupes webhook deliveries with `memoryEventStore` (per-isolate,
-  dev-grade). For production use a store with an atomic `claim` (D1, a Durable
-  Object, …); Workers KV is eventually consistent and is not suitable.
+  dev-grade). For production use a store with an atomic `claim`
+  (`d1EventStore` on D1, a Durable Object, …); Workers KV is eventually
+  consistent and is not suitable.

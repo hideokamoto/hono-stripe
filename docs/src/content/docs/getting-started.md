@@ -1,4 +1,5 @@
 ---
+
 title: Getting Started
 description: Install hono-stripe and wire up a Stripe client, payment endpoint, and webhook in a few minutes.
 ---
@@ -18,18 +19,19 @@ versions.
 
 ## The four modules
 
-| Import | Purpose |
-| -- | -- |
-| `hono-stripe` | Client middleware (`c.var.stripe`) + `getStripe` + `stripeErrorHandler` for `app.onError` |
-| `hono-stripe/webhook` | `stripeWebhook` — verify, typed routing, delivery dedupe |
-| `hono-stripe/testing` | Signed webhook fixtures for tests and local dev |
-| `hono-stripe/ui` | hono/jsx components that render a Payment Element form |
+| Import                | Purpose                                                                                   |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| `hono-stripe`         | Client middleware (`c.var.stripe`) + `getStripe` + `stripeErrorHandler` for `app.onError` |
+| `hono-stripe/webhook` | `stripeWebhook` — verify, typed routing, delivery dedupe                                  |
+| `hono-stripe/testing` | Signed webhook fixtures for tests and local dev                                           |
+| `hono-stripe/ui`      | hono/jsx components that render a Payment Element form                                    |
 
 ## Minimal app
 
 ```ts
 import { Hono } from 'hono'
 import { stripeMiddleware, getStripe, stripeErrorHandler, type StripeEnv } from 'hono-stripe'
+import type { StripeClientSecretResponse } from 'hono-stripe/ui'
 import { stripeWebhook } from 'hono-stripe/webhook'
 
 const app = new Hono<StripeEnv>()
@@ -45,7 +47,8 @@ app.use(stripeMiddleware())
 app.post('/api/payment-intent', async (c) => {
   // Decide the amount on the server — never trust the client.
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 
 app.post(
@@ -69,9 +72,9 @@ explicitly.
 
 ## Key resolution order
 
-| Option | Where it reads | Default key name |
-| -- | -- | -- |
-| `stripeMiddleware` API key | `apiKey` → env binding → `process.env` | `STRIPE_SECRET_KEY` |
+| Option                         | Where it reads                         | Default key name        |
+| ------------------------------ | -------------------------------------- | ----------------------- |
+| `stripeMiddleware` API key     | `apiKey` → env binding → `process.env` | `STRIPE_SECRET_KEY`     |
 | `stripeWebhook` signing secret | `secret` → env binding → `process.env` | `STRIPE_WEBHOOK_SECRET` |
 
 ## Runnable example
