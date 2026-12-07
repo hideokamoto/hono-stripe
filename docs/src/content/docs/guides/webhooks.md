@@ -1,4 +1,5 @@
 ---
+
 title: Webhooks
 description: Signature verification, typed per-event routing, and delivery deduplication with stripeWebhook.
 ---
@@ -18,25 +19,28 @@ description: Signature verification, typed per-event routing, and delivery dedup
 ```ts
 import { stripeWebhook, memoryEventStore } from 'hono-stripe/webhook'
 
-app.post('/webhook', stripeWebhook({
-  // Secret resolution: `secret` (string or (c) => string) →
-  // env binding / process.env[webhookSecretVar] (default STRIPE_WEBHOOK_SECRET)
-  secret: (c) => c.env.STRIPE_WEBHOOK_SECRET,
+app.post(
+  '/webhook',
+  stripeWebhook({
+    // Secret resolution: `secret` (string or (c) => string) →
+    // env binding / process.env[webhookSecretVar] (default STRIPE_WEBHOOK_SECRET)
+    secret: (c) => c.env.STRIPE_WEBHOOK_SECRET,
 
-  dedupe: memoryEventStore(),
+    dedupe: memoryEventStore(),
 
-  on: {
-    'payment_intent.succeeded': (event) => {
-      console.log(event.data.object.amount) // typed Stripe.PaymentIntent
+    on: {
+      'payment_intent.succeeded': (event) => {
+        console.log(event.data.object.amount) // typed Stripe.PaymentIntent
+      },
+      'customer.subscription.deleted': async (event) => {
+        await downgrade(event.data.object.customer) // typed Stripe.Subscription
+      },
     },
-    'customer.subscription.deleted': async (event) => {
-      await downgrade(event.data.object.customer) // typed Stripe.Subscription
-    },
-  },
 
-  // Verified events with no handler → default 200 { received: true }.
-  onUnhandled: (event, c) => c.json({ ignored: event.type }),
-}))
+    // Verified events with no handler → default 200 { received: true }.
+    onUnhandled: (event, c) => c.json({ ignored: event.type }),
+  }),
+)
 ```
 
 ## Handler contract
@@ -58,15 +62,18 @@ type AppEnv = { Bindings: { DB: D1Database; STRIPE_WEBHOOK_SECRET: string } }
 
 const app = new Hono<AppEnv>()
 
-app.post('/webhook', stripeWebhook<AppEnv>({
-  secret: (c) => c.env.STRIPE_WEBHOOK_SECRET, // string
-  dedupe: (c) => d1EventStore(c.env.DB),      // D1Database
-  on: {
-    'payment_intent.succeeded': async (event, c) => {
-      await c.env.DB.prepare('...').run()      // typed
+app.post(
+  '/webhook',
+  stripeWebhook<AppEnv>({
+    secret: (c) => c.env.STRIPE_WEBHOOK_SECRET, // string
+    dedupe: (c) => d1EventStore(c.env.DB), // D1Database
+    on: {
+      'payment_intent.succeeded': async (event, c) => {
+        await c.env.DB.prepare('...').run() // typed
+      },
     },
-  },
-}))
+  }),
+)
 ```
 
 ## Deduplication stores
@@ -93,11 +100,11 @@ Redis `SET NX`). If a process crashes mid-handler the claim stays until
 defense.
 :::
 
-| Store | Use for |
-| -- | -- |
-| `d1EventStore(db, options?)` | Cloudflare D1 (production on Workers) |
-| `memoryEventStore()` | Dev, tests, single-process Node |
-| Your own | Durable Objects, DynamoDB, Postgres, Redis… implement the two methods atomically |
+| Store                        | Use for                                                                          |
+| ---------------------------- | -------------------------------------------------------------------------------- |
+| `d1EventStore(db, options?)` | Cloudflare D1 (production on Workers)                                            |
+| `memoryEventStore()`         | Dev, tests, single-process Node                                                  |
+| Your own                     | Durable Objects, DynamoDB, Postgres, Redis… implement the two methods atomically |
 
 On Workers, env bindings only exist at request time — pass a factory:
 
@@ -158,17 +165,19 @@ const dynamoEventStore = (client: DynamoDBClient, table: string): StripeEventSto
   claim: async (eventId, ttlSeconds) => {
     const now = Math.floor(Date.now() / 1000)
     try {
-      await client.send(new PutItemCommand({
-        TableName: table,
-        Item: {
-          id: { S: `stripe:evt:${eventId}` },
-          ttl: { N: String(now + ttlSeconds) },
-        },
-        // Succeeds only if absent (or an expired item TTL has not swept yet).
-        ConditionExpression: 'attribute_not_exists(id) OR #ttl < :now',
-        ExpressionAttributeNames: { '#ttl': 'ttl' },
-        ExpressionAttributeValues: { ':now': { N: String(now) } },
-      }))
+      await client.send(
+        new PutItemCommand({
+          TableName: table,
+          Item: {
+            id: { S: `stripe:evt:${eventId}` },
+            ttl: { N: String(now + ttlSeconds) },
+          },
+          // Succeeds only if absent (or an expired item TTL has not swept yet).
+          ConditionExpression: 'attribute_not_exists(id) OR #ttl < :now',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: { ':now': { N: String(now) } },
+        }),
+      )
       return true
     } catch (err) {
       if (err instanceof ConditionalCheckFailedException) return false
@@ -176,10 +185,12 @@ const dynamoEventStore = (client: DynamoDBClient, table: string): StripeEventSto
     }
   },
   release: async (eventId) => {
-    await client.send(new DeleteItemCommand({
-      TableName: table,
-      Key: { id: { S: `stripe:evt:${eventId}` } },
-    }))
+    await client.send(
+      new DeleteItemCommand({
+        TableName: table,
+        Key: { id: { S: `stripe:evt:${eventId}` } },
+      }),
+    )
   },
 })
 ```
@@ -215,7 +226,8 @@ import { verifyStripeSignature } from 'hono-stripe/webhook'
 
 app.post('/webhook', async (c) => {
   const event = await verifyStripeSignature(c, { secret: c.env.STRIPE_WEBHOOK_SECRET })
-  switch (event.type) { /* ... */ }
+  switch (event.type /* ... */) {
+  }
   return c.body(null, 200)
 })
 ```

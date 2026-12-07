@@ -9,12 +9,12 @@ Deployed as a **Cloudflare Workers Static Assets** site (`hono-stripe-docs`).
 
 Run from the repo root with `pnpm -C docs <script>` (or `--filter hono-stripe-docs`):
 
-| Command | What it does |
-| -- | -- |
-| `dev` | `astro dev` — local dev server with TypeDoc regeneration |
-| `build` | `astro build` → `dist/` (typedoc API pages are generated here) |
+| Command   | What it does                                                        |
+| --------- | ------------------------------------------------------------------- |
+| `dev`     | `astro dev` — local dev server with TypeDoc regeneration            |
+| `build`   | `astro build` → `dist/` (typedoc API pages are generated here)      |
 | `preview` | `wrangler dev` — serve the built `dist/` through the Worker runtime |
-| `deploy` | `astro build && wrangler deploy` — publish to Workers Static Assets |
+| `deploy`  | `astro build && wrangler deploy` — publish to Workers Static Assets |
 
 ## Structure
 

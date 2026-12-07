@@ -4,12 +4,12 @@
 
 One install covers the whole server-side Stripe integration:
 
-| Module | What you get |
-| -- | -- |
-| `hono-stripe` | Stripe client middleware (`c.var.stripe`), Stripe→HTTP error mapping for `app.onError` |
+| Module                | What you get                                                                                                   |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `hono-stripe`         | Stripe client middleware (`c.var.stripe`), Stripe→HTTP error mapping for `app.onError`                         |
 | `hono-stripe/webhook` | `stripeWebhook` — verify + **typed per-event routing** + delivery dedupe (in-memory, or your own atomic store) |
-| `hono-stripe/testing` | Real-signature webhook fixtures for tests and local dev — no `stripe listen` required |
-| `hono-stripe/ui` | hono/jsx (HonoX) components that render a working Payment Element form — no React |
+| `hono-stripe/testing` | Real-signature webhook fixtures for tests and local dev — no `stripe listen` required                          |
+| `hono-stripe/ui`      | hono/jsx (HonoX) components that render a working Payment Element form — no React                              |
 
 It handles the edge-runtime gotchas for you (`createFetchHttpClient`, async
 webhook verification via WebCrypto) and keeps `stripe`/`hono` as peer
@@ -29,12 +29,7 @@ npm install hono-stripe stripe hono
 
 ```ts
 import { Hono } from 'hono'
-import {
-  stripeMiddleware,
-  getStripe,
-  stripeErrorHandler,
-  type StripeEnv,
-} from 'hono-stripe'
+import { stripeMiddleware, getStripe, stripeErrorHandler, type StripeEnv } from 'hono-stripe'
 import type { StripeClientSecretResponse } from 'hono-stripe/ui'
 import { d1EventStore, stripeWebhook } from 'hono-stripe/webhook'
 
@@ -74,7 +69,7 @@ app.post(
         console.log('paid', event.data.object.id) // Stripe.PaymentIntent
       },
       'checkout.session.completed': async (event) => {
-        await fulfillOrder(event.data.object)     // Stripe.Checkout.Session
+        await fulfillOrder(event.data.object) // Stripe.Checkout.Session
       },
     },
   }),
@@ -125,24 +120,27 @@ serve(app)
 ```ts
 import { stripeWebhook, memoryEventStore } from 'hono-stripe/webhook'
 
-app.post('/webhook', stripeWebhook({
-  // Secret resolution order: `secret` (string or (c) => string) →
-  // env binding / process.env[webhookSecretVar] (default STRIPE_WEBHOOK_SECRET)
-  secret: (c) => c.env.STRIPE_WEBHOOK_SECRET,
+app.post(
+  '/webhook',
+  stripeWebhook({
+    // Secret resolution order: `secret` (string or (c) => string) →
+    // env binding / process.env[webhookSecretVar] (default STRIPE_WEBHOOK_SECRET)
+    secret: (c) => c.env.STRIPE_WEBHOOK_SECRET,
 
-  // memoryEventStore() for dev / single-isolate Node; production needs an
-  // atomic store (see "Deduplication stores").
-  dedupe: memoryEventStore(),
+    // memoryEventStore() for dev / single-isolate Node; production needs an
+    // atomic store (see "Deduplication stores").
+    dedupe: memoryEventStore(),
 
-  on: {
-    'customer.subscription.deleted': async (event, c) => {
-      await downgrade(event.data.object.customer)
+    on: {
+      'customer.subscription.deleted': async (event, c) => {
+        await downgrade(event.data.object.customer)
+      },
     },
-  },
 
-  // Optional: override the default 200 for verified-but-unhandled events.
-  onUnhandled: (event, c) => c.json({ ignored: event.type }),
-}))
+    // Optional: override the default 200 for verified-but-unhandled events.
+    onUnhandled: (event, c) => c.json({ ignored: event.type }),
+  }),
+)
 ```
 
 The Stripe client for verification comes from `c.var.stripe` when
@@ -195,24 +193,29 @@ import { Hono } from 'hono'
 import { stripeWebhook } from 'hono-stripe/webhook'
 import { createTestEvent, createWebhookRequest } from 'hono-stripe/testing'
 
-const app = new Hono().post('/webhook', stripeWebhook({
-  apiKey: 'sk_test_x',
-  secret: 'whsec_test',
-  on: { 'payment_intent.succeeded': handler },
-}))
+const app = new Hono().post(
+  '/webhook',
+  stripeWebhook({
+    apiKey: 'sk_test_x',
+    secret: 'whsec_test',
+    on: { 'payment_intent.succeeded': handler },
+  }),
+)
 
-const res = await app.request(await createWebhookRequest(
-  createTestEvent('payment_intent.succeeded', { id: 'pi_1', amount: 1400 }),
-  { secret: 'whsec_test' },
-))
+const res = await app.request(
+  await createWebhookRequest(
+    createTestEvent('payment_intent.succeeded', { id: 'pi_1', amount: 1400 }),
+    { secret: 'whsec_test' },
+  ),
+)
 expect(res.status).toBe(200)
 ```
 
-| Export | Purpose |
-| -- | -- |
-| `signStripePayload(payload, secret, timestamp?)` | `t=...,v1=...` header value; backdate `timestamp` to test tolerance handling |
-| `createTestEvent(type, object, options?)` | The typed event a `stripeWebhook` handler receives for `type`; `object` is a deep-partial of the resource |
-| `createWebhookRequest(event \| payload, { secret, url?, timestamp? })` | `Request` with a valid signature, ready for `app.request()` or `fetch` |
+| Export                                                                 | Purpose                                                                                                   |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `signStripePayload(payload, secret, timestamp?)`                       | `t=...,v1=...` header value; backdate `timestamp` to test tolerance handling                              |
+| `createTestEvent(type, object, options?)`                              | The typed event a `stripeWebhook` handler receives for `type`; `object` is a deep-partial of the resource |
+| `createWebhookRequest(event \| payload, { secret, url?, timestamp? })` | `Request` with a valid signature, ready for `app.request()` or `fetch`                                    |
 
 ## Payment UI — `hono-stripe/ui`
 
@@ -224,10 +227,12 @@ step. The component code loads from a CDN as an ES module.
 import { StripePaymentForm } from 'hono-stripe/ui'
 
 app.get('/', (c) =>
-  c.html(<StripePaymentForm
-    endpoint="/api/payment-intent"   // POST → StripeClientSecretResponse
-    publishableKey={c.env.STRIPE_PUBLISHABLE_KEY}
-  />)
+  c.html(
+    <StripePaymentForm
+      endpoint="/api/payment-intent" // POST → StripeClientSecretResponse
+      publishableKey={c.env.STRIPE_PUBLISHABLE_KEY}
+    />,
+  ),
 )
 ```
 
@@ -247,10 +252,12 @@ Two modes:
 ```tsx
 app.get('/', async (c) => {
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.html(<StripePaymentForm
-    clientSecret={intent.client_secret!}
-    publishableKey={c.env.STRIPE_PUBLISHABLE_KEY}
-  />)
+  return c.html(
+    <StripePaymentForm
+      clientSecret={intent.client_secret!}
+      publishableKey={c.env.STRIPE_PUBLISHABLE_KEY}
+    />,
+  )
 })
 ```
 
@@ -273,12 +280,12 @@ resolved in order:
 `secretKeyVar` defaults to `STRIPE_SECRET_KEY`. On non-Node runtimes the SDK is
 initialized with `Stripe.createFetchHttpClient()`. Clients are cached per key.
 
-| Option | Type | Description |
-| -- | -- | -- |
-| `apiKey` | `string` | Secret key passed directly |
-| `secretKeyVar` | `string` | Env / `process.env` key name (default `STRIPE_SECRET_KEY`) |
-| `apiVersion` | `string` | Stripe API version override |
-| `config` | `Stripe.StripeConfig` | Extra config; an explicit `httpClient` here wins |
+| Option         | Type                  | Description                                                |
+| -------------- | --------------------- | ---------------------------------------------------------- |
+| `apiKey`       | `string`              | Secret key passed directly                                 |
+| `secretKeyVar` | `string`              | Env / `process.env` key name (default `STRIPE_SECRET_KEY`) |
+| `apiVersion`   | `string`              | Stripe API version override                                |
+| `config`       | `Stripe.StripeConfig` | Extra config; an explicit `httpClient` here wins           |
 
 ### `stripeErrorHandler(options?)`
 
@@ -291,9 +298,11 @@ import { stripeErrorHandler } from 'hono-stripe'
 app.onError(stripeErrorHandler({ locale: 'ja' })) // 'en' default
 
 // or per-request — e.g. follow Accept-Language:
-app.onError(stripeErrorHandler({
-  locale: (c) => c.req.header('accept-language')?.startsWith('ja') ? 'ja' : 'en',
-}))
+app.onError(
+  stripeErrorHandler({
+    locale: (c) => (c.req.header('accept-language')?.startsWith('ja') ? 'ja' : 'en'),
+  }),
+)
 ```
 
 Card declines get extra fields your client can render directly —
@@ -302,19 +311,19 @@ Card declines get extra fields your client can render directly —
 `insufficient_funds`) from a hard one (`fraudulent`, `stolen_card`). Both come
 from [stripe-decline-codes](https://github.com/hideokamoto/stripe-decline-codes).
 
-| Stripe error | Status | Notes |
-| -- | -- | -- |
-| `StripeCardError` | 402 | `code` = decline_code, plus `userMessage` (localized via `stripe-decline-codes`) and `retryable` (soft-decline detection) |
-| `StripeInvalidRequestError`, `TemporarySessionExpiredError` | 400 | |
-| `StripeSignatureVerificationError` | 400 | details not leaked |
-| `StripeIdempotencyError` | 409 | |
-| `StripeRateLimitError` | 429 | |
-| `StripeConnectionError`, `StripeAPIError` | 502 | upstream failure — safe to retry |
-| `StripeAuthenticationError`, `StripePermissionError` | 500 | generic message — never leaks key details |
-| Other `StripeError` with 4xx `statusCode` | that status | |
-| Other `StripeError` | 502 | |
-| `HTTPException` | untouched | pass-through |
-| Anything else | 500 | generic body; the error is logged with `console.error`. Or `options.fallback(err, c)` |
+| Stripe error                                                | Status      | Notes                                                                                                                     |
+| ----------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `StripeCardError`                                           | 402         | `code` = decline_code, plus `userMessage` (localized via `stripe-decline-codes`) and `retryable` (soft-decline detection) |
+| `StripeInvalidRequestError`, `TemporarySessionExpiredError` | 400         |                                                                                                                           |
+| `StripeSignatureVerificationError`                          | 400         | details not leaked                                                                                                        |
+| `StripeIdempotencyError`                                    | 409         |                                                                                                                           |
+| `StripeRateLimitError`                                      | 429         |                                                                                                                           |
+| `StripeConnectionError`, `StripeAPIError`                   | 502         | upstream failure — safe to retry                                                                                          |
+| `StripeAuthenticationError`, `StripePermissionError`        | 500         | generic message — never leaks key details                                                                                 |
+| Other `StripeError` with 4xx `statusCode`                   | that status |                                                                                                                           |
+| Other `StripeError`                                         | 502         |                                                                                                                           |
+| `HTTPException`                                             | untouched   | pass-through                                                                                                              |
+| Anything else                                               | 500         | generic body; the error is logged with `console.error`. Or `options.fallback(err, c)`                                     |
 
 ### `getStripe(c)`
 
