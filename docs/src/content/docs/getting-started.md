@@ -1,4 +1,5 @@
 ---
+
 title: Getting Started
 description: Install hono-stripe and wire up a Stripe client, payment endpoint, and webhook in a few minutes.
 ---
@@ -18,12 +19,12 @@ versions.
 
 ## The four modules
 
-| Import | Purpose |
-| -- | -- |
-| `hono-stripe` | Client middleware (`c.var.stripe`) + `getStripe` + `stripeErrorHandler` for `app.onError` |
-| `hono-stripe/webhook` | `stripeWebhook` — verify, typed routing, delivery dedupe |
-| `hono-stripe/testing` | Signed webhook fixtures for tests and local dev |
-| `hono-stripe/ui` | hono/jsx components that render a Payment Element form |
+| Import                | Purpose                                                                                   |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| `hono-stripe`         | Client middleware (`c.var.stripe`) + `getStripe` + `stripeErrorHandler` for `app.onError` |
+| `hono-stripe/webhook` | `stripeWebhook` — verify, typed routing, delivery dedupe                                  |
+| `hono-stripe/testing` | Signed webhook fixtures for tests and local dev                                           |
+| `hono-stripe/ui`      | hono/jsx components that render a Payment Element form                                    |
 
 ## Minimal app
 
@@ -71,9 +72,9 @@ explicitly.
 
 ## Key resolution order
 
-| Option | Where it reads | Default key name |
-| -- | -- | -- |
-| `stripeMiddleware` API key | `apiKey` → env binding → `process.env` | `STRIPE_SECRET_KEY` |
+| Option                         | Where it reads                         | Default key name        |
+| ------------------------------ | -------------------------------------- | ----------------------- |
+| `stripeMiddleware` API key     | `apiKey` → env binding → `process.env` | `STRIPE_SECRET_KEY`     |
 | `stripeWebhook` signing secret | `secret` → env binding → `process.env` | `STRIPE_WEBHOOK_SECRET` |
 
 ## Runnable example
