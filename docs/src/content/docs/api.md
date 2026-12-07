@@ -1,4 +1,5 @@
 ---
+
 title: API Reference
 description: Auto-generated API reference for all hono-stripe entry points.
 ---
