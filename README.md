@@ -233,29 +233,35 @@ import { mergeWebhookHandlers, stripeWebhook } from 'hono-stripe/webhook'
 const billing = stripeBilling({
   store: (c) =>
     sqlBillingStore((sql, params = []) =>
-      c.env.DB.prepare(sql).bind(...params).all().then((r) => r.results),
+      c.env.DB.prepare(sql)
+        .bind(...params)
+        .all()
+        .then((r) => r.results),
     ), // D1, better-sqlite3, postgres.js, pg — any driver
   plans: { pro: 'price_pro_monthly', team: ['price_team_m', 'price_team_y'] },
   user: (c) => c.get('authUser').id,
 })
 
-app.post('/webhook', stripeWebhook({
-  dedupe: (c) => kvEventStore(c.env.STRIPE_EVENTS),
-  on: mergeWebhookHandlers(billing.handlers, {
-    'checkout.session.completed': fulfill,
+app.post(
+  '/webhook',
+  stripeWebhook({
+    dedupe: (c) => kvEventStore(c.env.STRIPE_EVENTS),
+    on: mergeWebhookHandlers(billing.handlers, {
+      'checkout.session.completed': fulfill,
+    }),
   }),
-}))
+)
 
 app.get('/pro/data', billing.requirePlan(['pro', 'team']), (c) => c.text('ok'))
 ```
 
-| Export | Purpose |
-| -- | -- |
-| `stripeBilling(options)` | Factory: `handlers`, `getState`, `requirePlan`, `middleware`, `checkoutParams`, `syncFromStripe` |
-| `sqlBillingStore(execute, { dialect? })` | Production store — atomic guarded upsert (`sqlite` or `pg`) |
-| `memoryBillingStore()` | Dev/tests |
-| `BILLING_SCHEMA_SQLITE` / `BILLING_SCHEMA_PG` | DDL for `stripe_customers` + `stripe_subscriptions` (`hono-stripe/billing/schema`) |
-| `billingSyncHandlers(opts)` | The sync handlers alone, for custom composition |
+| Export                                        | Purpose                                                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `stripeBilling(options)`                      | Factory: `handlers`, `getState`, `requirePlan`, `middleware`, `checkoutParams`, `syncFromStripe` |
+| `sqlBillingStore(execute, { dialect? })`      | Production store — atomic guarded upsert (`sqlite` or `pg`)                                      |
+| `memoryBillingStore()`                        | Dev/tests                                                                                        |
+| `BILLING_SCHEMA_SQLITE` / `BILLING_SCHEMA_PG` | DDL for `stripe_customers` + `stripe_subscriptions` (`hono-stripe/billing/schema`)               |
+| `billingSyncHandlers(opts)`                   | The sync handlers alone, for custom composition                                                  |
 
 Link your app user to Stripe at checkout with `billing.checkoutParams(userId)`;
 userId resolution order is `client_reference_id` → session metadata →
