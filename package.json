@@ -120,7 +120,7 @@
     "stripe": "^22.2.1",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.9"
+    "vitest": "^5.0.0"
   },
   "dependencies": {
     "stripe-decline-codes": "^0.2.0"
