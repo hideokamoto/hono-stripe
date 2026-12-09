@@ -206,7 +206,7 @@ importers:
         version: 26.6.11
       hono:
         specifier: ^4.12.25
-        version: 4.13.23
+        version: 4.13.24
       husky:
         specifier: ^9.1.7
         version: 9.1.7
@@ -258,7 +258,7 @@ importers:
     dependencies:
       hono:
         specifier: ^4.12.25
-        version: 4.13.23
+        version: 4.13.24
       hono-stripe:
         specifier: workspace:*
         version: link:../..
@@ -2304,8 +2304,8 @@ packages:
   hastscript@9.0.1:
     resolution: {integrity: sha512-g7df9rMFX/SPi34tyGCyUBREQoKkapwdY/T04Qn9TDWfHhAYt4/I0gMVirzK5wEzeUqIjEB+LXC/ypb7Aqno5w==}
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
+  hono@4.13.24:
+    resolution: {integrity: sha512-p981GJXImXdtToFBi2P9SiopUeDDqGiFYj/J29F0bNw9QiiTS/pyU5MwA2VhJCOdg0BD9rCamVrxVSv23PxPeg==}
     engines: {node: '>=16.9.0'}
 
   html-escaper@3.0.3:
@@ -5286,7 +5286,7 @@ snapshots:
       property-information: 7.2.0
       space-separated-tokens: 2.0.2
 
-  hono@4.13.23: {}
+  hono@4.13.24: {}
 
   html-escaper@3.0.3: {}
 
