@@ -1,4 +1,5 @@
 ---
+
 title: Billing
 description: Local subscription mirror, webhook sync, and plan-gating middleware — a Cashier-style billing layer for Hono.
 ---
@@ -9,7 +10,7 @@ hit your own database instead of the Stripe API.
 
 ```ts
 import { stripeBilling, sqlBillingStore } from 'hono-stripe/billing'
-import { stripeWebhook, mergeWebhookHandlers } from 'hono-stripe/webhook'
+import { d1EventStore, stripeWebhook, mergeWebhookHandlers } from 'hono-stripe/webhook'
 ```
 
 ## How it works
@@ -24,10 +25,10 @@ proven to converge under duplicate, out-of-order, and concurrent deliveries.
 
 The store interface is `BillingStore`. Two adapters ship:
 
-| Adapter | Use for |
-| -- | -- |
+| Adapter                                 | Use for                                              |
+| --------------------------------------- | ---------------------------------------------------- |
 | `sqlBillingStore(execute, { dialect })` | Production — atomic guard via SQL (`sqlite` or `pg`) |
-| `memoryBillingStore()` | Dev and tests |
+| `memoryBillingStore()`                  | Dev and tests                                        |
 
 **Cloudflare Workers KV cannot be a correctness-complete mirror** — it has
 no atomic check-and-write and read-after-write is eventually consistent
@@ -52,7 +53,10 @@ const billing = stripeBilling({
   // Any driver — wrap it in the 5-line executor interface:
   store: (c) =>
     sqlBillingStore((sql, params = []) =>
-      c.env.DB.prepare(sql).bind(...params).all().then((r) => r.results),
+      c.env.DB.prepare(sql)
+        .bind(...params)
+        .all()
+        .then((r) => r.results),
     ),
   plans: { pro: 'price_pro_monthly', team: ['price_team_m', 'price_team_y'] },
   user: (c) => c.get('authUser').id, // your auth — package is auth-agnostic
@@ -67,8 +71,8 @@ await stripe.checkout.sessions.create({
   line_items: [{ price: 'price_pro_monthly', quantity: 1 }],
   success_url: '...',
   ...billing.checkoutParams(userId, {
-    metadata: { orderId: 'o_123' },          // merged into session metadata
-    subscriptionMetadata: { tier: 'gold' },  // merged into subscription metadata
+    metadata: { orderId: 'o_123' }, // merged into session metadata
+    subscriptionMetadata: { tier: 'gold' }, // merged into subscription metadata
   }),
 })
 ```
@@ -81,14 +85,17 @@ by accident.
 ### 4. Wire the webhook
 
 ```ts
-app.post('/webhook', stripeWebhook({
-  dedupe: (c) => kvEventStore(c.env.STRIPE_EVENTS),
-  on: mergeWebhookHandlers(billing.handlers, {
-    'checkout.session.completed': async (event) => {
-      await provisionAccount(event.data.object)
-    },
+app.post(
+  '/webhook',
+  stripeWebhook({
+    dedupe: (c) => d1EventStore(c.env.DB),
+    on: mergeWebhookHandlers(billing.handlers, {
+      'checkout.session.completed': async (event) => {
+        await provisionAccount(event.data.object)
+      },
+    }),
   }),
-}))
+)
 ```
 
 `mergeWebhookHandlers` sequences handlers registered for the same event

@@ -5,6 +5,29 @@ import { getDeclineMessage, isSoftDecline, type Locale } from 'stripe-decline-co
 
 const { errors } = Stripe
 
+/**
+ * `instanceof` against SDK error classes that may be missing on some supported
+ * stripe versions (peer range is >=17). An undefined class is skipped instead
+ * of throwing a TypeError.
+ */
+const isAnyOf = (err: unknown, names: string[]): boolean =>
+  names.some((name) => {
+    const ctor = (errors as unknown as Record<string, unknown>)[name]
+    return typeof ctor === 'function' && err instanceof ctor
+  })
+
+/**
+ * Decline codes that must not be explained to the customer — revealing that a
+ * card is flagged lets fraudsters probe stolen cards. They get the same generic
+ * response as `generic_decline`.
+ */
+const SENSITIVE_DECLINE_CODES = new Set([
+  'fraudulent',
+  'lost_card',
+  'stolen_card',
+  'merchant_blacklist',
+])
+
 /** Error body shape returned by {@link stripeErrorHandler}. */
 export interface StripeErrorBody {
   error: {
@@ -29,8 +52,7 @@ export interface StripeErrorBody {
   }
 }
 
-const json = (c: Context, status: number, body: StripeErrorBody) =>
-  c.json(body, status as never)
+const json = (c: Context, status: number, body: StripeErrorBody) => c.json(body, status as never)
 
 type StripeError = InstanceType<typeof Stripe.errors.StripeError>
 
@@ -49,11 +71,7 @@ type StripeError = InstanceType<typeof Stripe.errors.StripeError>
  *   message — Stripe's raw message can leak account/key details
  * - Anything else with a client-error `statusCode` → that status; else 502
  */
-export const stripeErrorResponse = (
-  c: Context,
-  err: StripeError,
-  locale?: Locale,
-): Response => {
+export const stripeErrorResponse = (c: Context, err: StripeError, locale?: Locale): Response => {
   const body = (
     status: number,
     type: string,
@@ -65,11 +83,20 @@ export const stripeErrorResponse = (
     })
 
   if (err instanceof errors.StripeCardError) {
-    const declineCode = err.decline_code ?? err.code
+    const declineCode = err.decline_code || err.code
+    if (declineCode && SENSITIVE_DECLINE_CODES.has(declineCode)) {
+      return body(402, 'card_error', 'Your card was declined.', {
+        code: 'generic_decline',
+        userMessage: getDeclineMessage('generic_decline', locale),
+        retryable: isSoftDecline('generic_decline'),
+      })
+    }
     return body(402, 'card_error', err.message, {
       code: declineCode,
       userMessage: declineCode ? getDeclineMessage(declineCode, locale) : undefined,
-      retryable: declineCode ? isSoftDecline(declineCode) : undefined,
+      // Only a real decline_code classifies soft/hard; `card_declined` etc.
+      // in `err.code` say nothing about retryability.
+      retryable: err.decline_code ? isSoftDecline(err.decline_code) : undefined,
     })
   }
   if (
@@ -84,19 +111,16 @@ export const stripeErrorResponse = (
   if (err instanceof errors.StripeSignatureVerificationError) {
     return body(400, 'signature_verification_failed', 'Webhook signature verification failed.')
   }
-  if (err instanceof errors.StripeRateLimitError || err instanceof errors.RateLimitError) {
+  if (isAnyOf(err, ['StripeRateLimitError', 'RateLimitError'])) {
     return body(429, 'rate_limit', 'Stripe rate limit reached — retry the request.')
   }
-  if (
-    err instanceof errors.StripeConnectionError ||
-    err instanceof errors.StripeAPIError
-  ) {
+  if (err instanceof errors.StripeConnectionError || err instanceof errors.StripeAPIError) {
     return body(502, 'stripe_unavailable', 'Stripe request failed upstream — safe to retry.')
   }
   if (
     err instanceof errors.StripeAuthenticationError ||
     err instanceof errors.StripePermissionError ||
-    err instanceof errors.StripeOAuthError
+    isAnyOf(err, ['StripeOAuthError'])
   ) {
     return body(500, 'stripe_auth_error', 'Stripe integration is misconfigured.')
   }
@@ -116,7 +140,9 @@ export interface StripeErrorHandlerOptions {
   locale?: Locale | ((c: Context) => Locale | undefined)
   /**
    * Called for errors that are NOT `StripeError` (after HTTPException
-   * passthrough). Default: generic `500 { error: { type: 'internal_error' } }`.
+   * passthrough). Default: `console.error(err)` (as Hono's own default
+   * `onError` does), then a generic `500 { error: { type: 'internal_error' } }`
+   * that hides the message from the client.
    */
   fallback?: (err: Error, c: Context) => Response | Promise<Response>
 }
@@ -145,11 +171,14 @@ export const stripeErrorHandler = (options?: StripeErrorHandlerOptions): ErrorHa
   return (err, c) => {
     if (err instanceof HTTPException) return err.getResponse()
     if (err instanceof errors.StripeError) {
-      const locale =
-        typeof options?.locale === 'function' ? options.locale(c) : options?.locale
+      const locale = typeof options?.locale === 'function' ? options.locale(c) : options?.locale
       return stripeErrorResponse(c, err, locale)
     }
     if (options?.fallback) return options.fallback(err, c)
+    // The sanitized body hides the error from the client, so log it the way
+    // Hono's default handler would; otherwise misconfiguration (a missing key or
+    // middleware) leaves no trace at all.
+    console.error(err)
     return json(c, 500, {
       error: { type: 'internal_error', message: 'Internal server error' },
     })

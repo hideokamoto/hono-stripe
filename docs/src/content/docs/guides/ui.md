@@ -1,4 +1,5 @@
 ---
+
 title: Payment UI
 description: Render a working Stripe Payment Element from hono/jsx or HonoX — no React, no frontend build.
 ---
@@ -14,7 +15,7 @@ frontend build step is required.
 The browser POSTs to your endpoint for a `client_secret`:
 
 ```tsx
-import { StripePaymentForm } from 'hono-stripe/ui'
+import { type StripeClientSecretResponse, StripePaymentForm } from 'hono-stripe/ui'
 
 app.get('/', (c) =>
   c.html(
@@ -25,12 +26,28 @@ app.get('/', (c) =>
   ),
 )
 
-// POST /api/payment-intent must return { clientSecret, publishableKey? }
+// POST /api/payment-intent must respond with a StripeClientSecretResponse
 app.post('/api/payment-intent', async (c) => {
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  return c.json({ clientSecret: intent.client_secret })
+  // client_secret is nullable in the SDK types; the form needs a string.
+  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
+  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
 })
 ```
+
+Pass `body` to POST JSON to the endpoint. Use it for a key the server looks
+up and verifies, such as a cart id. Never send an amount or price from the
+browser: the server decides what to charge.
+
+```tsx
+;<StripePaymentForm endpoint="/api/payment-intent" body={{ cartId }} />
+```
+
+If the request fails (a network error or a non-2xx response), the form shows
+a `role="alert"` paragraph (id `<id>-error`) below the element. Its text is
+the response's `error.userMessage` when the endpoint answers with a
+`stripeErrorHandler` body, and `errorMessage` otherwise. The error is still
+thrown, so it also appears in the browser console.
 
 ## SSR mode
 
@@ -51,7 +68,7 @@ app.get('/', async (c) => {
 ## Checkout Session mode
 
 ```tsx
-<StripePaymentForm endpoint="/api/checkout-session" intent="checkout" />
+;<StripePaymentForm endpoint="/api/checkout-session" intent="checkout" />
 ```
 
 Uses `checkout-session-client-secret` — pair with
@@ -59,15 +76,17 @@ Uses `checkout-session-client-secret` — pair with
 
 ## Props
 
-| Prop | Type | Notes |
-| -- | -- | -- |
-| `endpoint` | `string` | POST → `{ clientSecret, publishableKey? }`. Required unless `clientSecret` set |
-| `clientSecret` | `string` | SSR mode — rendered as an element attribute |
-| `publishableKey` | `string` | `pk_...`; in endpoint mode it's a fallback for the response |
-| `intent` | `'payment' \| 'checkout'` | Default `'payment'` |
-| `id` | `string` | Default `hono-stripe-payment` |
-| `class` | `string` | Class on `<stripe-payment-element>` |
-| `src` | `string` | Override the elements CDN module URL (self-hosting) |
+| Prop             | Type                      | Notes                                                                                                                                        |
+| ---------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `endpoint`       | `string`                  | POST → `StripeClientSecretResponse` (`{ clientSecret, publishableKey? }`). Required unless `clientSecret` set                                |
+| `body`           | `unknown`                 | Endpoint mode: JSON request body, sent with `content-type: application/json`. A server-verified lookup key (e.g. a cart id), never an amount |
+| `errorMessage`   | `string`                  | Endpoint mode: alert text when the request fails without an `error.userMessage`. Default `'Payment form failed to load. Please try again.'`  |
+| `clientSecret`   | `string`                  | SSR mode — rendered as an element attribute                                                                                                  |
+| `publishableKey` | `string`                  | `pk_...`; in endpoint mode it's a fallback for the response                                                                                  |
+| `intent`         | `'payment' \| 'checkout'` | Default `'payment'`                                                                                                                          |
+| `id`             | `string`                  | Default: a unique generated id (safe for multiple forms per page)                                                                            |
+| `class`          | `string`                  | Class on `<stripe-payment-element>`                                                                                                          |
+| `src`            | `string`                  | Override the elements CDN module URL (self-hosting)                                                                                          |
 
 Importing `hono-stripe/ui` also registers the `<stripe-payment-element>` type
 with hono/jsx, so the raw tag type-checks too.

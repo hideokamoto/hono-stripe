@@ -1,11 +1,11 @@
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import type Stripe from 'stripe'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { memoryEventStore } from '../src/dedupe'
 import { __resetCaches } from '../src/runtime'
 import { createTestEvent, createWebhookRequest } from '../src/testing'
 import type { StripeEnv } from '../src/types'
-import { mergeWebhookHandlers, stripeWebhook } from '../src/webhooks'
+import { mergeWebhookHandlers, type StripeEventType, stripeWebhook } from '../src/webhooks'
 
 const WEBHOOK_SECRET = 'whsec_test_signing_secret'
 const API_KEY = 'sk_test_123'
@@ -20,20 +20,27 @@ afterEach(() => {
 // verification runs through the real stripe SDK — constructEventAsync performs
 // HMAC checks locally, so no network access is needed. { apiKey } lets the
 // middleware build its own verification client without stripeMiddleware().
-const buildApp = (options: Omit<Parameters<typeof stripeWebhook>[0], 'on'> & {
-  on?: Parameters<typeof stripeWebhook>[0]['on']
-}) =>
+const buildApp = (
+  options: Omit<Parameters<typeof stripeWebhook>[0], 'on'> & {
+    on?: Parameters<typeof stripeWebhook>[0]['on']
+  },
+) =>
   new Hono().post(
     '/webhook',
     stripeWebhook({ apiKey: API_KEY, secret: WEBHOOK_SECRET, on: {}, ...options }),
   )
 
-const postEvent = async (app: Hono, type: string, object: object, id?: string) =>
+const postEvent = async <K extends StripeEventType>(
+  app: Hono,
+  type: K,
+  object: Parameters<typeof createTestEvent<K>>[1],
+  id?: string,
+) =>
   app.request(
-    await createWebhookRequest(
-      createTestEvent(type as Parameters<typeof createTestEvent>[0], object, id ? { id } : {}),
-      { secret: WEBHOOK_SECRET, url: 'http://localhost/webhook' },
-    ),
+    await createWebhookRequest(createTestEvent(type, object, id ? { id } : {}), {
+      secret: WEBHOOK_SECRET,
+      url: 'http://localhost/webhook',
+    }),
   )
 
 describe('stripeWebhook', () => {
@@ -139,31 +146,54 @@ describe('stripeWebhook', () => {
     expect(handler).toHaveBeenCalledTimes(2)
   })
 
-  it('does not dedupe-record a handler that returned a non-2xx Response', async () => {
-    // Throwing is not the only failure shape — a handler may `return
-    // c.json(..., 500)`. Stripe retries non-2xx responses, so recording the
-    // event id here would swallow the retry as a duplicate.
-    let fail = true
-    const handler = vi.fn((_event, c) =>
-      fail ? c.json({ error: 'downstream' }, 500) : undefined,
-    )
+  it('runs the handler once for concurrent deliveries of the same event', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const handler = vi.fn(() => gate)
     const app = buildApp({
       dedupe: memoryEventStore(),
       on: { 'payment_intent.succeeded': handler },
     })
 
-    const first = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_r500')
-    expect(first.status).toBe(500)
+    const a = postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_race')
+    const b = postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_race')
+    // Let both deliveries reach the claim before the first handler finishes.
+    await new Promise((r) => setTimeout(r, 20))
+    release()
+    const bodies = await Promise.all([(await a).json(), (await b).json()])
 
-    fail = false
-    const retry = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_r500')
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(bodies).toContainEqual({ received: true })
+    expect(bodies).toContainEqual({ received: true, duplicate: true })
+  })
+
+  it('releases the claim when the handler returns a non-2xx Response', async () => {
+    const handler = vi.fn((_e: unknown, c: Context): Response => c.json({ error: 'later' }, 503))
+    const app = buildApp({
+      dedupe: memoryEventStore(),
+      on: { 'payment_intent.succeeded': handler },
+    })
+
+    const first = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_503')
+    expect(first.status).toBe(503)
+
+    handler.mockImplementationOnce((_e: unknown, c: Context): Response => c.json({ ok: true }))
+    const retry = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_503')
     expect(retry.status).toBe(200)
+    expect(await retry.json()).toEqual({ ok: true })
     expect(handler).toHaveBeenCalledTimes(2)
+  })
 
-    // Once acknowledged with 2xx, further deliveries dedupe normally.
-    const dup = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_r500')
+  it('keeps the claim after a 2xx Response from onUnhandled', async () => {
+    const onUnhandled = vi.fn((_e: unknown, c: Context) => c.json({ ignored: true }))
+    const app = buildApp({ dedupe: memoryEventStore(), onUnhandled })
+
+    await postEvent(app, 'customer.updated', { id: 'cus_1' }, 'evt_ok')
+    const dup = await postEvent(app, 'customer.updated', { id: 'cus_1' }, 'evt_ok')
     expect(await dup.json()).toEqual({ received: true, duplicate: true })
-    expect(handler).toHaveBeenCalledTimes(2)
+    expect(onUnhandled).toHaveBeenCalledTimes(1)
   })
 
   it('reads the webhook secret from process.env when secret is omitted', async () => {
@@ -192,6 +222,41 @@ describe('stripeWebhook', () => {
     expect(res.status).toBe(200)
   })
 
+  it('types c.env from the app Env in handlers and the dedupe factory', async () => {
+    type Db = { name: string }
+    type AppEnv = { Bindings: { DB: Db } }
+    const seen: Db[] = []
+    const store = memoryEventStore()
+    const app = new Hono<AppEnv>().post(
+      '/webhook',
+      stripeWebhook<AppEnv>({
+        apiKey: API_KEY,
+        secret: WEBHOOK_SECRET,
+        dedupe: (c) => {
+          expectTypeOf(c.env.DB).toEqualTypeOf<Db>()
+          seen.push(c.env.DB)
+          return store
+        },
+        on: {
+          'payment_intent.succeeded': (_event, c) => {
+            expectTypeOf(c.env.DB).toEqualTypeOf<Db>()
+            seen.push(c.env.DB)
+          },
+        },
+      }),
+    )
+    const db = { name: 'db' }
+    const req = await createWebhookRequest(
+      createTestEvent('payment_intent.succeeded', { id: 'pi_1' }),
+      { secret: WEBHOOK_SECRET },
+    )
+
+    const res = await app.request(req, undefined, { DB: db })
+
+    expect(res.status).toBe(200)
+    expect(seen).toEqual([db, db])
+  })
+
   it('uses c.var.stripe when stripeMiddleware has run', async () => {
     const constructEventAsync = vi.fn().mockResolvedValue({
       id: 'evt_1',
@@ -204,7 +269,10 @@ describe('stripeWebhook', () => {
       c.set('stripe', { webhooks: { constructEventAsync } } as unknown as Stripe)
       await next()
     })
-    app.post('/webhook', stripeWebhook({ secret: WEBHOOK_SECRET, on: { 'payment_intent.succeeded': handler } }))
+    app.post(
+      '/webhook',
+      stripeWebhook({ secret: WEBHOOK_SECRET, on: { 'payment_intent.succeeded': handler } }),
+    )
 
     const res = await app.request('/webhook', {
       method: 'POST',
@@ -221,8 +289,17 @@ describe('mergeWebhookHandlers', () => {
   it('runs handlers for the same event key in order and uses the first response', async () => {
     const order: string[] = []
     const merged = mergeWebhookHandlers(
-      { 'payment_intent.succeeded': async () => { order.push('a') } },
-      { 'payment_intent.succeeded': async () => { order.push('b'); return new Response('custom') } },
+      {
+        'payment_intent.succeeded': async () => {
+          order.push('a')
+        },
+      },
+      {
+        'payment_intent.succeeded': async () => {
+          order.push('b')
+          return new Response('custom')
+        },
+      },
     )
     const app = buildApp({ on: merged })
     const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
@@ -233,8 +310,16 @@ describe('mergeWebhookHandlers', () => {
   it('keeps distinct event keys from each map', async () => {
     const seen: string[] = []
     const merged = mergeWebhookHandlers(
-      { 'payment_intent.succeeded': () => { seen.push('pi') } },
-      { 'customer.updated': () => { seen.push('cus') } },
+      {
+        'payment_intent.succeeded': () => {
+          seen.push('pi')
+        },
+      },
+      {
+        'customer.updated': () => {
+          seen.push('cus')
+        },
+      },
     )
     const app = buildApp({ on: merged })
     await postEvent(app, 'customer.updated', { id: 'cus_1' })

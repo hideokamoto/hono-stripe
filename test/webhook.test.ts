@@ -2,8 +2,9 @@ import { Hono } from 'hono'
 import type Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetCaches } from '../src/runtime'
-import { verifyStripeSignature } from '../src/webhook'
+import { createTestEvent, createWebhookRequest } from '../src/testing'
 import type { StripeEnv } from '../src/types'
+import { type VerifyStripeSignatureOptions, verifyStripeSignature } from '../src/webhook'
 
 const SECRET = 'whsec_test'
 
@@ -12,7 +13,10 @@ const SECRET = 'whsec_test'
 const asWorkers = () => vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' })
 
 beforeEach(() => __resetCaches())
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
 
 const buildApp = (constructEventAsync: ReturnType<typeof vi.fn>) => {
   const app = new Hono<StripeEnv>()
@@ -121,5 +125,47 @@ describe('verifyStripeSignature', () => {
     })
     expect(res.status).toBe(200)
     expect(constructEventAsync.mock.calls[0]![1]).toBe('sig_xyz')
+  })
+
+  describe('without stripeMiddleware', () => {
+    // Real signatures, verified by the real stripe SDK: no network involved.
+    const signedRequest = () =>
+      createWebhookRequest(
+        createTestEvent('payment_intent.succeeded', { id: 'pi_1' }, { id: 'evt_no_mw' }),
+        { secret: SECRET },
+      )
+    const buildBareApp = (options: Omit<VerifyStripeSignatureOptions, 'secret'> = {}) => {
+      const app = new Hono()
+      app.onError((err, c) => c.text(err.message, 500))
+      app.post('/webhook', async (c) => {
+        const event = await verifyStripeSignature(c, { secret: SECRET, ...options })
+        return c.json({ id: event.id })
+      })
+      return app
+    }
+
+    it('builds a client from the STRIPE_SECRET_KEY env binding on Workers', async () => {
+      asWorkers()
+      const res = await buildBareApp().request(await signedRequest(), undefined, {
+        STRIPE_SECRET_KEY: 'sk_test_123',
+      })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ id: 'evt_no_mw' })
+    })
+
+    it('builds a client from { apiKey }', async () => {
+      const res = await buildBareApp({ apiKey: 'sk_test_123' }).request(await signedRequest())
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ id: 'evt_no_mw' })
+    })
+
+    it('throws a clear error when no client or API key is available', async () => {
+      vi.stubEnv('STRIPE_SECRET_KEY', undefined)
+      const res = await buildBareApp().request(await signedRequest())
+      expect(res.status).toBe(500)
+      expect(await res.text()).toContain(
+        'no Stripe client on context. Register stripeMiddleware(), or pass { apiKey }',
+      )
+    })
   })
 })

@@ -3,11 +3,11 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import type Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
-import type { BillingStore, BillingSubscriptionRow } from '../src/billing/types'
+import { BILLING_SCHEMA_SQLITE } from '../src/billing/schema'
 import { memoryBillingStore } from '../src/billing/store/memory'
 import { sqlBillingStore } from '../src/billing/store/sql'
-import { BILLING_SCHEMA_SQLITE } from '../src/billing/schema'
 import { billingSyncHandlers, mapSubscription } from '../src/billing/sync'
+import type { BillingStore, BillingSubscriptionRow } from '../src/billing/types'
 
 /**
  * Spec-vector replay tests.
@@ -131,7 +131,10 @@ const replayAtomic = async (vector: Vector, store: BillingStore) => {
       deliverQueue.push(seq)
       const handler = handlers['customer.subscription.updated']
       if (!handler) throw new Error('missing subscription.updated handler')
-      handlerPromises.set(seq, Promise.resolve(handler(makeEvent<Stripe.CustomerSubscriptionUpdatedEvent>(seq), c)))
+      handlerPromises.set(
+        seq,
+        Promise.resolve(handler(makeEvent<Stripe.CustomerSubscriptionUpdatedEvent>(seq), c)),
+      )
       continue
     }
     const finish = action.match(/^finish(\d)$/)
@@ -145,7 +148,8 @@ const replayAtomic = async (vector: Vector, store: BillingStore) => {
       continue
     }
     // KV-phase actions are replayed by the kv store test, not here.
-    if (/^(begin|commit)\d$/.test(action)) throw new Error(`${vector.name}: KV action in atomic replay`)
+    if (/^(begin|commit)\d$/.test(action))
+      throw new Error(`${vector.name}: KV action in atomic replay`)
     throw new Error(`${vector.name}: unknown action ${action}`)
   }
   await Promise.all(handlerPromises.values())
@@ -155,10 +159,17 @@ const replayAtomic = async (vector: Vector, store: BillingStore) => {
 const makeSqliteStore = (): BillingStore => {
   const db = new Database(':memory:')
   db.exec(BILLING_SCHEMA_SQLITE)
-  const execute = async (sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> => {
+  const execute = async (
+    sql: string,
+    params: unknown[] = [],
+  ): Promise<Record<string, unknown>[]> => {
     const stmt = db.prepare(sql)
     const bound = params.map((p) =>
-      typeof p === 'boolean' ? Number(p) : Array.isArray(p) || (p !== null && typeof p === 'object') ? JSON.stringify(p) : p,
+      typeof p === 'boolean'
+        ? Number(p)
+        : Array.isArray(p) || (p !== null && typeof p === 'object')
+          ? JSON.stringify(p)
+          : p,
     )
     if (/returning/i.test(sql) || /^\s*select/i.test(sql)) {
       return stmt.all(...(bound as never[])) as Record<string, unknown>[]
@@ -201,10 +212,15 @@ describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
     const sub = { ...makeSub(1), metadata: {} }
     const stripe = {
       subscriptions: { retrieve: vi.fn().mockResolvedValue(sub) },
-      customers: { retrieve: vi.fn().mockResolvedValue({ id: 'cus_1', deleted: false, metadata: {} }) },
+      customers: {
+        retrieve: vi.fn().mockResolvedValue({ id: 'cus_1', deleted: false, metadata: {} }),
+      },
     } as unknown as Stripe
     const c = { get: () => stripe } as never
-    await handlers['customer.subscription.created']?.(makeEvent<Stripe.CustomerSubscriptionCreatedEvent>(1), c)
+    await handlers['customer.subscription.created']?.(
+      makeEvent<Stripe.CustomerSubscriptionCreatedEvent>(1),
+      c,
+    )
     expect(await store.getSubscriptionsByUserId('u1')).toHaveLength(0)
     expect(warn).toHaveBeenCalled()
   })
@@ -214,17 +230,27 @@ describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
     const handlers = billingSyncHandlers({ store })
     const stripe = {
       subscriptions: { retrieve: vi.fn().mockResolvedValue(makeSub(1)) },
-      customers: { retrieve: vi.fn().mockResolvedValue({ id: 'cus_1', deleted: false, metadata: { user_id: 'u_meta' } }) },
+      customers: {
+        retrieve: vi
+          .fn()
+          .mockResolvedValue({ id: 'cus_1', deleted: false, metadata: { user_id: 'u_meta' } }),
+      },
     } as unknown as Stripe
     const c = { get: () => stripe } as never
     const session = {
-      id: 'cs_1', mode: 'subscription',
+      id: 'cs_1',
+      mode: 'subscription',
       client_reference_id: 'u_ref',
       metadata: { user_id: 'u_session' },
       customer: 'cus_1',
       subscription: { id: 'sub_1', metadata: { user_id: 'u_sub' } },
     }
-    const event = { id: 'evt_c', type: 'checkout.session.completed', created: 5, data: { object: session } } as unknown as Stripe.CheckoutSessionCompletedEvent
+    const event = {
+      id: 'evt_c',
+      type: 'checkout.session.completed',
+      created: 5,
+      data: { object: session },
+    } as unknown as Stripe.CheckoutSessionCompletedEvent
     await handlers['checkout.session.completed']?.(event, c)
     expect((await store.getCustomerByUserId('u_ref'))?.stripeCustomerId).toBe('cus_1')
   })
@@ -237,17 +263,25 @@ describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
     const sub = { ...makeSub(1), metadata: { user_id: 'u_sub' } }
     const stripe = {
       subscriptions: { retrieve: vi.fn().mockResolvedValue(sub) },
-      customers: { retrieve: vi.fn().mockResolvedValue({ id: 'cus_1', deleted: false, metadata: {} }) },
+      customers: {
+        retrieve: vi.fn().mockResolvedValue({ id: 'cus_1', deleted: false, metadata: {} }),
+      },
     } as unknown as Stripe
     const c = { get: () => stripe } as never
     const session = {
-      id: 'cs_1', mode: 'subscription',
+      id: 'cs_1',
+      mode: 'subscription',
       client_reference_id: null,
       metadata: {},
       customer: 'cus_1',
       subscription: 'sub_1', // string, not expanded — the production shape
     }
-    const event = { id: 'evt_s', type: 'checkout.session.completed', created: 5, data: { object: session } } as unknown as Stripe.CheckoutSessionCompletedEvent
+    const event = {
+      id: 'evt_s',
+      type: 'checkout.session.completed',
+      created: 5,
+      data: { object: session },
+    } as unknown as Stripe.CheckoutSessionCompletedEvent
     await handlers['checkout.session.completed']?.(event, c)
     expect(stripe.subscriptions.retrieve).toHaveBeenCalled()
     expect((await store.getCustomerByUserId('u_sub'))?.stripeCustomerId).toBe('cus_1')
@@ -258,17 +292,27 @@ describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
     const handlers = billingSyncHandlers({ store })
     const stripe = {
       subscriptions: { retrieve: vi.fn().mockResolvedValue({ ...makeSub(1), metadata: {} }) },
-      customers: { retrieve: vi.fn().mockResolvedValue({ id: 'cus_1', deleted: false, metadata: { user_id: 'u_cus' } }) },
+      customers: {
+        retrieve: vi
+          .fn()
+          .mockResolvedValue({ id: 'cus_1', deleted: false, metadata: { user_id: 'u_cus' } }),
+      },
     } as unknown as Stripe
     const c = { get: () => stripe } as never
     const session = {
-      id: 'cs_1', mode: 'subscription',
+      id: 'cs_1',
+      mode: 'subscription',
       client_reference_id: null,
       metadata: {},
       customer: 'cus_1',
       subscription: 'sub_1',
     }
-    const event = { id: 'evt_cu', type: 'checkout.session.completed', created: 5, data: { object: session } } as unknown as Stripe.CheckoutSessionCompletedEvent
+    const event = {
+      id: 'evt_cu',
+      type: 'checkout.session.completed',
+      created: 5,
+      data: { object: session },
+    } as unknown as Stripe.CheckoutSessionCompletedEvent
     await handlers['checkout.session.completed']?.(event, c)
     expect((await store.getCustomerByUserId('u_cus'))?.stripeCustomerId).toBe('cus_1')
   })

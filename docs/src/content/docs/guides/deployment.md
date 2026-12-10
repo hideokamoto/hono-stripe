@@ -1,4 +1,5 @@
 ---
+
 title: Deployment
 description: Runtime notes for Cloudflare Workers, Node, and production hardening.
 ---
@@ -10,16 +11,19 @@ description: Runtime notes for Cloudflare Workers, Node, and production hardenin
   Node's HTTP stack.
 - Webhook verification uses `constructEventAsync` (WebCrypto) — the sync
   `constructEvent` does not work on Workers.
-- For production webhook dedupe, bind a KV namespace and use
-  `dedupe: (c) => kvEventStore(c.env.STRIPE_EVENTS)`.
+- For production webhook dedupe, use a store with an atomic claim
+  (`d1EventStore` on D1, a Durable Object, …) — not Workers KV, which is
+  eventually consistent. See the
+  [webhooks guide](/guides/webhooks/#deduplication-stores).
 
 ```toml
 # wrangler.toml
 compatibility_flags = ["nodejs_compat"]
 
-[[kv_namespaces]]
-binding = "STRIPE_EVENTS"
-id = "..."
+[[d1_databases]]
+binding = "DB"
+database_name = "stripe-events"
+database_id = "..."
 ```
 
 ## Node
@@ -33,9 +37,12 @@ its native HTTP client and crypto provider automatically.
 - **Enable dedupe** for webhook handlers with side effects (mail, provisioning,
   billing state).
 - **Stable idempotency keys** for client-visible operations: pass
-  `{ idempotencyKey }` derived from your cart/order id to
-  `stripe.paymentIntents.create` / `stripe.checkout.sessions.create` so
-  double-submits collapse into one Stripe object.
+  `{ idempotencyKey }` to `stripe.paymentIntents.create` /
+  `stripe.checkout.sessions.create` so double-submits collapse into one Stripe
+  object. Derive the key from a cart or order the server owns and has checked
+  belongs to this customer, never from a client-supplied value alone. Stripe
+  answers a repeated key with the saved response for 24 hours, so replaying
+  another customer's key returns their PaymentIntent and its `client_secret`.
 - **Let handler errors return 500** — Stripe retries are the recovery path.
 - **Install `app.onError(stripeErrorHandler())`** — a `StripeCardError` should
   reach your user as a 402, not a 500, and Stripe auth problems should never

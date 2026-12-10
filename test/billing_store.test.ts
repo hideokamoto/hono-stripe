@@ -1,9 +1,9 @@
 import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
-import type { BillingStore, BillingSubscriptionRow } from '../src/billing/types'
+import { BILLING_SCHEMA_SQLITE } from '../src/billing/schema'
 import { memoryBillingStore } from '../src/billing/store/memory'
 import { sqlBillingStore } from '../src/billing/store/sql'
-import { BILLING_SCHEMA_SQLITE } from '../src/billing/schema'
+import type { BillingStore, BillingSubscriptionRow } from '../src/billing/types'
 
 /**
  * The BillingStore contract — run against every adapter. The guard semantics
@@ -29,7 +29,13 @@ const describeBillingStoreContract = (name: string, makeStore: () => BillingStor
     updatedAt: 0,
     ...over,
   })
-  const customer = { userId: 'u1', stripeCustomerId: 'cus_1', raw: null, createdAt: 0, updatedAt: 0 }
+  const customer = {
+    userId: 'u1',
+    stripeCustomerId: 'cus_1',
+    raw: null,
+    createdAt: 0,
+    updatedAt: 0,
+  }
 
   describe(`BillingStore contract — ${name}`, () => {
     it('writes new rows and reports written/stale/tie per the event guard', async () => {
@@ -52,7 +58,9 @@ const describeBillingStoreContract = (name: string, makeStore: () => BillingStor
       const store = makeStore()
       await store.upsertSubscription(row({ lastEventCreated: 10 }))
       expect(
-        await store.upsertSubscription(row({ lastEventCreated: 10, status: 'canceled' }), { force: true }),
+        await store.upsertSubscription(row({ lastEventCreated: 10, status: 'canceled' }), {
+          force: true,
+        }),
       ).toBe('written')
       expect((await store.getSubscriptionsByUserId('u1'))[0]?.status).toBe('canceled')
     })
@@ -96,10 +104,9 @@ const describeBillingStoreContract = (name: string, makeStore: () => BillingStor
       await store.upsertSubscription(row({ lastEventCreated: 200 }))
       // Tie-refetch of an older event racing a newer write: data updates,
       // but the guard timestamp must stay monotone.
-      await store.upsertSubscription(
-        row({ lastEventCreated: 100, status: 'canceled' }),
-        { force: true },
-      )
+      await store.upsertSubscription(row({ lastEventCreated: 100, status: 'canceled' }), {
+        force: true,
+      })
       const sub = (await store.getSubscriptionsByUserId('u1'))[0]
       expect(sub?.status).toBe('canceled')
       expect(sub?.lastEventCreated).toBe(200)
@@ -112,10 +119,17 @@ describeBillingStoreContract('memory', () => memoryBillingStore())
 const sqliteStore = (): BillingStore => {
   const db = new Database(':memory:')
   db.exec(BILLING_SCHEMA_SQLITE)
-  const execute = async (sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> => {
+  const execute = async (
+    sql: string,
+    params: unknown[] = [],
+  ): Promise<Record<string, unknown>[]> => {
     const stmt = db.prepare(sql)
     const bound = params.map((p) =>
-      typeof p === 'boolean' ? Number(p) : Array.isArray(p) || (p !== null && typeof p === 'object') ? JSON.stringify(p) : p,
+      typeof p === 'boolean'
+        ? Number(p)
+        : Array.isArray(p) || (p !== null && typeof p === 'object')
+          ? JSON.stringify(p)
+          : p,
     )
     if (/returning/i.test(sql) || /^\s*select/i.test(sql)) {
       return stmt.all(...(bound as never[])) as Record<string, unknown>[]
@@ -135,14 +149,22 @@ describe('sql store — pg-shaped rows (int8 arrives as string)', () => {
   const pgStringStore = (): BillingStore => {
     const db = new Database(':memory:')
     db.exec(BILLING_SCHEMA_SQLITE)
-    const execute = async (sql: string, params: unknown[] = []): Promise<Record<string, unknown>[]> => {
+    const execute = async (
+      sql: string,
+      params: unknown[] = [],
+    ): Promise<Record<string, unknown>[]> => {
       const stmt = db.prepare(sql)
       const bound = params.map((p) =>
-        typeof p === 'boolean' ? Number(p) : Array.isArray(p) || (p !== null && typeof p === 'object') ? JSON.stringify(p) : p,
+        typeof p === 'boolean'
+          ? Number(p)
+          : Array.isArray(p) || (p !== null && typeof p === 'object')
+            ? JSON.stringify(p)
+            : p,
       )
-      const rows = /returning/i.test(sql) || /^\s*select/i.test(sql)
-        ? (stmt.all(...(bound as never[])) as Record<string, unknown>[])
-        : (stmt.run(...(bound as never[])), [] as Record<string, unknown>[])
+      const rows =
+        /returning/i.test(sql) || /^\s*select/i.test(sql)
+          ? (stmt.all(...(bound as never[])) as Record<string, unknown>[])
+          : (stmt.run(...(bound as never[])), [] as Record<string, unknown>[])
       return rows.map((r) =>
         Object.fromEntries(
           Object.entries(r).map(([k, v]) => [k, typeof v === 'number' ? String(v) : v]),
@@ -153,10 +175,22 @@ describe('sql store — pg-shaped rows (int8 arrives as string)', () => {
   }
 
   const row = (over: Partial<BillingSubscriptionRow> = {}): BillingSubscriptionRow => ({
-    id: 'sub_1', userId: 'u1', stripeCustomerId: 'cus_1', status: 'active',
-    priceIds: ['price_pro'], quantity: 1, currentPeriodEnd: null,
-    cancelAtPeriodEnd: false, canceledAt: null, trialEnd: null, endedAt: null,
-    lastEventCreated: 10, raw: null, createdAt: 0, updatedAt: 0, ...over,
+    id: 'sub_1',
+    userId: 'u1',
+    stripeCustomerId: 'cus_1',
+    status: 'active',
+    priceIds: ['price_pro'],
+    quantity: 1,
+    currentPeriodEnd: null,
+    cancelAtPeriodEnd: false,
+    canceledAt: null,
+    trialEnd: null,
+    endedAt: null,
+    lastEventCreated: 10,
+    raw: null,
+    createdAt: 0,
+    updatedAt: 0,
+    ...over,
   })
 
   it('classifies same-second writes as tie (not stale) with string-typed last_event_created', async () => {

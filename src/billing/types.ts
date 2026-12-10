@@ -78,7 +78,5 @@ export interface BillingStore {
 
 export type BillingStoreResolver = BillingStore | ((c: Context) => BillingStore)
 
-export const resolveBillingStore = (
-  store: BillingStoreResolver,
-  c: Context,
-): BillingStore => (typeof store === 'function' ? store(c) : store)
+export const resolveBillingStore = (store: BillingStoreResolver, c: Context): BillingStore =>
+  typeof store === 'function' ? store(c) : store

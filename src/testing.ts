@@ -1,4 +1,5 @@
 import type Stripe from 'stripe'
+import type { StripeEventType, TypedStripeEvent } from './webhooks'
 
 /**
  * Testing utilities: build Stripe webhook requests with valid signatures, no
@@ -77,33 +78,39 @@ export interface TestEventOptions {
   pendingWebhooks?: number
 }
 
-/** A `Stripe.Event` whose `data.object` carries the type of the fixture object. */
-export type TestStripeEvent<O extends object> = Omit<Stripe.Event, 'data'> & {
-  data: Omit<Stripe.Event['data'], 'object'> & { object: O }
-}
+/** Optional at every plain-object level; arrays, functions and primitives are kept whole. */
+type DeepPartial<T> = T extends readonly unknown[] | ((...args: never[]) => unknown)
+  ? T
+  : T extends object
+    ? { [P in keyof T]?: DeepPartial<T[P]> }
+    : T
 
 /**
- * Build a fake `Stripe.Event`-shaped object around a `data.object` payload.
+ * Build a fake Stripe event around a `data.object` payload, typed as the event
+ * `stripeWebhook` handlers receive for `type` (e.g. `event.data.object` is a
+ * `Stripe.PaymentIntent` for `'payment_intent.succeeded'`).
  *
- * Pass as much of the resource as your handler needs — the fixture is not
- * validated against Stripe's schema. For a fully-typed object, shape it to the
- * resource type (e.g. `Partial<Stripe.PaymentIntent>`).
+ * Pass as much of the resource as your handler needs. Every field is optional
+ * and the fixture is not validated against Stripe's schema, so fields you omit
+ * are `undefined` at runtime despite their types.
  */
-export const createTestEvent = <O extends object>(
-  type: Stripe.Event['type'],
-  object: O,
+export const createTestEvent = <K extends StripeEventType>(
+  type: K,
+  object: DeepPartial<TypedStripeEvent<K>['data']['object']>,
   options: TestEventOptions = {},
-): TestStripeEvent<O> => ({
-  id: options.id ?? `evt_test_${globalThis.crypto.randomUUID()}`,
-  object: 'event',
-  api_version: options.apiVersion ?? null,
-  created: options.created ?? Math.floor(Date.now() / 1000),
-  data: { object, previous_attributes: options.previousAttributes },
-  livemode: options.livemode ?? false,
-  pending_webhooks: options.pendingWebhooks ?? 1,
-  request: options.request ?? { id: null, idempotency_key: null },
-  type,
-})
+): TypedStripeEvent<K> =>
+  // Fixtures are not schema-validated, so the partial object stands in for the full resource.
+  ({
+    id: options.id ?? `evt_test_${globalThis.crypto.randomUUID()}`,
+    object: 'event',
+    api_version: options.apiVersion ?? null,
+    created: options.created ?? Math.floor(Date.now() / 1000),
+    data: { object, previous_attributes: options.previousAttributes },
+    livemode: options.livemode ?? false,
+    pending_webhooks: options.pendingWebhooks ?? 1,
+    request: options.request ?? { id: null, idempotency_key: null },
+    type,
+  }) as TypedStripeEvent<K>
 
 export interface CreateWebhookRequestOptions {
   /** Endpoint signing secret — must match what the app verifies against. */
@@ -129,13 +136,18 @@ export const createWebhookRequest = async (
 ): Promise<Request> => {
   const payload = typeof event === 'string' ? event : JSON.stringify(event)
   const signature = await signStripePayload(payload, options.secret, options.timestamp)
+  const headers = new Headers({
+    'content-type': 'application/json',
+    'stripe-signature': signature,
+  })
+  // `HeadersInit` may be a Headers instance or tuple array, which object
+  // spread would silently drop.
+  new Headers(options.headers).forEach((value, key) => {
+    headers.set(key, value)
+  })
   return new Request(options.url ?? 'http://localhost/webhook', {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'stripe-signature': signature,
-      ...options.headers,
-    },
+    headers,
     body: payload,
   })
 }

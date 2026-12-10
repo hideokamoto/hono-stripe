@@ -11,11 +11,11 @@ not just the code.
 
 ## Files
 
-| File | What it models |
-|---|---|
-| `quint/billing_sync.qnt` | Full sync protocol: event emission, duplicate + out-of-order delivery, dedupe store, handler failures + redelivery, concurrent in-flight handlers, four write policies, atomic vs non-atomic stores. Owns the dedupe / at-least-once questions. |
-| `quint/billing_sync_2ev.qnt` | Minimal scalar model: one subscription, two same-second events. All concurrency and tie mechanisms, no maps. The model Apalache can exhaust — this is the canonical correctness claim. |
-| `alloy/billing_link.als` | Schema relational invariants + userId linkage rules + gate fairness. Counterexamples define requirements the sync/entitlement code must enforce (the schema alone cannot). |
+| File                         | What it models                                                                                                                                                                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `quint/billing_sync.qnt`     | Full sync protocol: event emission, duplicate + out-of-order delivery, dedupe store, handler failures + redelivery, concurrent in-flight handlers, four write policies, atomic vs non-atomic stores. Owns the dedupe / at-least-once questions. |
+| `quint/billing_sync_2ev.qnt` | Minimal scalar model: one subscription, two same-second events. All concurrency and tie mechanisms, no maps. The model Apalache can exhaust — this is the canonical correctness claim.                                                          |
+| `alloy/billing_link.als`     | Schema relational invariants + userId linkage rules + gate fairness. Counterexamples define requirements the sync/entitlement code must enforce (the schema alone cannot).                                                                      |
 
 ## Running
 
@@ -34,12 +34,12 @@ npx @informalsystems/quint run spec/quint/billing_sync_2ev.qnt \
 Four commands are registered in `.chunk/config.json` and run remotely via
 `chunk validate <name>` (they auto-sync, pick a sidecar, and stream output):
 
-| Command | What it does | Needs |
-|---|---|---|
-| `chunk validate spec-typecheck` | `quint typecheck` on both models | Node |
-| `chunk validate spec-sim` | `quint run` all 8 invariants, 20k samples each | Node |
-| `chunk validate spec-verify` | `quint verify` (Apalache) all 8 invariants, exhaustive | JVM |
-| `chunk validate spec-alloy` | `java -jar ~/tools/alloy.jar exec spec/alloy/billing_link.als` | JVM |
+| Command                         | What it does                                                   | Needs |
+| ------------------------------- | -------------------------------------------------------------- | ----- |
+| `chunk validate spec-typecheck` | `quint typecheck` on both models                               | Node  |
+| `chunk validate spec-sim`       | `quint run` all 8 invariants, 20k samples each                 | Node  |
+| `chunk validate spec-verify`    | `quint verify` (Apalache) all 8 invariants, exhaustive         | JVM   |
+| `chunk validate spec-alloy`     | `java -jar ~/tools/alloy.jar exec spec/alloy/billing_link.als` | JVM   |
 
 `spec-verify` is the strong claim — run it after changing any state
 assignment or `writeDecision`. `spec-sim` is the cheap pre-commit check.
@@ -85,7 +85,7 @@ Rules of thumb:
 - `quint verify` = bounded-exhaustive; a `counterexample` verdict is
   deterministic proof of a bug, `No violation found` at depth ≥ ~10 covers
   the model's whole reachable space here.
-- `quint run` = random sampling; "no violation" means *not found*, not
+- `quint run` = random sampling; "no violation" means _not found_, not
   proven — always pair with `spec-verify` before trusting a design change.
 - Apalache (the verify backend) requires Java 21 — the sidecar has it;
   locally you need JDK 21+ for `quint verify` only.
@@ -97,12 +97,12 @@ Rules of thumb:
 Exhaustive Apalache verification of `quint/billing_sync_2ev.qnt` (all 8
 invariants, depth 12 — quiescence is ~6 steps):
 
-| Write policy | Atomic store (SQL conditional upsert) | Non-atomic store (KV get-then-put) |
-|---|---|---|
-| `payload_guard` | counterexample | counterexample |
-| `fetch_lww` | counterexample | counterexample |
-| `fetch_guard` | counterexample | counterexample |
-| `fetch_tie_refetch` | **holds (exhaustive)** | counterexample |
+| Write policy        | Atomic store (SQL conditional upsert) | Non-atomic store (KV get-then-put) |
+| ------------------- | ------------------------------------- | ---------------------------------- |
+| `payload_guard`     | counterexample                        | counterexample                     |
+| `fetch_lww`         | counterexample                        | counterexample                     |
+| `fetch_guard`       | counterexample                        | counterexample                     |
+| `fetch_tie_refetch` | **holds (exhaustive)**                | counterexample                     |
 
 Plus: `neverAhead` holds (exhaustive); `executionsAtMostOnce` has a
 counterexample (a failed-then-retried handler executes twice).
@@ -122,7 +122,7 @@ counterexample (a failed-then-retried handler executes twice).
 These are obligations the implementation must satisfy:
 
 1. **Sync algorithm is fixed**: fetch-on-event, guarded write
-   `lastEventCreated > stored`, and on a *tie* re-retrieve the subscription
+   `lastEventCreated > stored`, and on a _tie_ re-retrieve the subscription
    from the API and write unconditionally. No `payload` mode — it is
    provably non-convergent, so offering it would be shipping a footgun.
 2. **`BillingStore.upsertSubscription` must distinguish** `written` /
@@ -159,15 +159,15 @@ These are obligations the implementation must satisfy:
 
 ## Implementation coverage
 
-| Design requirement | Implementation | Test |
-| -- | -- | -- |
-| fetch + guard + tie-refetch sync | `src/billing/sync.ts` (`syncSubscriptionFromApi`) | `test/billing_sync.test.ts` (vector replay) |
-| `written`/`stale`/`tie` upsert | `src/billing/store/sql.ts`, `store/memory.ts` | `test/billing_store.test.ts` |
-| Atomic DB guard | `sqlBillingStore` — `ON CONFLICT DO UPDATE ... WHERE` | `test/billing_store.test.ts` (sqlite backend) |
-| Schedule coverage | — | `test/fixtures/sync/*.json` (Quint MBT traces via `spec/tools/itf2vector.mjs`) |
-| Idempotent mirror / retryable handlers | event-guarded upsert | vector replay + store contract |
-| Relink cascade | `relinkCustomer` in both adapters | `test/billing_store.test.ts` |
-| No orphan paid subs | `resolveUserIdForSubscription` + `warn` | `test/billing_sync.test.ts` |
-| Deterministic pick | `pickBestSubscription` in `src/billing/entitlement.ts` | `test/billing_entitlement.test.ts` |
-| Gate fairness (any-match) | `entitledPlans` + `requirePlanMiddleware` | `test/billing_entitlement.test.ts` |
-| userId resolution order | `checkout.session.completed` handler | `test/billing_sync.test.ts` |
+| Design requirement                     | Implementation                                         | Test                                                                           |
+| -------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| fetch + guard + tie-refetch sync       | `src/billing/sync.ts` (`syncSubscriptionFromApi`)      | `test/billing_sync.test.ts` (vector replay)                                    |
+| `written`/`stale`/`tie` upsert         | `src/billing/store/sql.ts`, `store/memory.ts`          | `test/billing_store.test.ts`                                                   |
+| Atomic DB guard                        | `sqlBillingStore` — `ON CONFLICT DO UPDATE ... WHERE`  | `test/billing_store.test.ts` (sqlite backend)                                  |
+| Schedule coverage                      | —                                                      | `test/fixtures/sync/*.json` (Quint MBT traces via `spec/tools/itf2vector.mjs`) |
+| Idempotent mirror / retryable handlers | event-guarded upsert                                   | vector replay + store contract                                                 |
+| Relink cascade                         | `relinkCustomer` in both adapters                      | `test/billing_store.test.ts`                                                   |
+| No orphan paid subs                    | `resolveUserIdForSubscription` + `warn`                | `test/billing_sync.test.ts`                                                    |
+| Deterministic pick                     | `pickBestSubscription` in `src/billing/entitlement.ts` | `test/billing_entitlement.test.ts`                                             |
+| Gate fairness (any-match)              | `entitledPlans` + `requirePlanMiddleware`              | `test/billing_entitlement.test.ts`                                             |
+| userId resolution order                | `checkout.session.completed` handler                   | `test/billing_sync.test.ts`                                                    |

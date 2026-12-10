@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import Stripe from 'stripe'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stripeErrorHandler } from '../src/errors'
 
 const makeApp = (
@@ -22,6 +22,10 @@ const cardError = (declineCode: string, message = 'Your card was declined.') =>
     requestId: 'req_123',
   } as never)
 
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 describe('stripeErrorHandler', () => {
   it('maps StripeCardError → 402 with decline_code', async () => {
     const err = new Stripe.errors.StripeCardError({
@@ -30,7 +34,9 @@ describe('stripeErrorHandler', () => {
       decline_code: 'insufficient_funds',
       requestId: 'req_123',
     } as never)
-    const res = await makeApp(() => { throw err }).request('/boom')
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
     expect(res.status).toBe(402)
     const body = await res.json()
     expect(body.error.type).toBe('card_error')
@@ -58,8 +64,7 @@ describe('stripeErrorHandler', () => {
     const app = new Hono()
     app.onError(
       stripeErrorHandler({
-        locale: (c) =>
-          c.req.header('accept-language')?.startsWith('ja') ? 'ja' : 'en',
+        locale: (c) => (c.req.header('accept-language')?.startsWith('ja') ? 'ja' : 'en'),
       }),
     )
     app.get('/boom', () => {
@@ -79,10 +84,46 @@ describe('stripeErrorHandler', () => {
 
   it('marks hard declines as not retryable', async () => {
     const res = await makeApp(() => {
-      throw cardError('fraudulent')
+      throw cardError('restricted_card')
     }).request('/boom')
     const { error } = await res.json()
     expect(error.retryable).toBe(false)
+  })
+
+  it.each(['fraudulent', 'lost_card', 'stolen_card', 'merchant_blacklist'])(
+    'masks sensitive decline code %s as generic_decline',
+    async (code) => {
+      const res = await makeApp(() => {
+        throw cardError(code, `Raw: ${code}`)
+      }).request('/boom')
+      expect(res.status).toBe(402)
+      const { error } = await res.json()
+      const generic = await (
+        await makeApp(() => {
+          throw cardError('generic_decline')
+        }).request('/boom')
+      ).json()
+      expect(error.code).toBe('generic_decline')
+      expect(error.message).not.toContain(code)
+      expect(error.userMessage).toBe(generic.error.userMessage)
+      expect(error.retryable).toBe(generic.error.retryable)
+      expect(JSON.stringify(error)).not.toContain(code)
+    },
+  )
+
+  it('leaves retryable unset when only err.code (card_declined) is present', async () => {
+    const err = new Stripe.errors.StripeCardError({
+      type: 'card_error',
+      message: 'Your card was declined.',
+      code: 'card_declined',
+      requestId: 'req_123',
+    } as never)
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
+    const { error } = await res.json()
+    expect(error.code).toBe('card_declined')
+    expect(error.retryable).toBeUndefined()
   })
 
   it('maps StripeInvalidRequestError → 400', async () => {
@@ -90,7 +131,9 @@ describe('stripeErrorHandler', () => {
       type: 'invalid_request_error',
       message: 'Missing required param: amount.',
     } as never)
-    const res = await makeApp(() => { throw err }).request('/boom')
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
     expect(res.status).toBe(400)
     expect((await res.json()).error.type).toBe('invalid_request')
   })
@@ -100,17 +143,19 @@ describe('stripeErrorHandler', () => {
       type: 'idempotency_error',
       message: 'Keys for non-idempotent requests can only be used once.',
     } as never)
-    const res = await makeApp(() => { throw err }).request('/boom')
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
     expect(res.status).toBe(409)
   })
 
   it('maps StripeSignatureVerificationError → 400 (no details leaked)', async () => {
-    const err = new Stripe.errors.StripeSignatureVerificationError(
-      'sig',
-      'payload',
-      { type: 'signature_verification_error' } as never,
-    )
-    const res = await makeApp(() => { throw err }).request('/boom')
+    const err = new Stripe.errors.StripeSignatureVerificationError('sig', 'payload', {
+      type: 'signature_verification_error',
+    } as never)
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
     expect(res.status).toBe(400)
     expect((await res.json()).error.type).toBe('signature_verification_failed')
   })
@@ -120,7 +165,9 @@ describe('stripeErrorHandler', () => {
       type: 'rate_limit_error',
       message: 'Too many requests.',
     } as never)
-    const res = await makeApp(() => { throw err }).request('/boom')
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
     expect(res.status).toBe(429)
   })
 
@@ -129,7 +176,9 @@ describe('stripeErrorHandler', () => {
       type: 'api_connection_error',
       message: 'Network error.',
     } as never)
-    const res = await makeApp(() => { throw conn }).request('/boom')
+    const res = await makeApp(() => {
+      throw conn
+    }).request('/boom')
     expect(res.status).toBe(502)
   })
 
@@ -138,7 +187,9 @@ describe('stripeErrorHandler', () => {
       type: 'authentication_error',
       message: 'Invalid API Key provided: sk_live_****SENSITIVE****',
     } as never)
-    const res = await makeApp(() => { throw err }).request('/boom')
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(body.error.message).toBe('Stripe integration is misconfigured.')
@@ -153,17 +204,22 @@ describe('stripeErrorHandler', () => {
     expect(await res.text()).toBe('nope')
   })
 
-  it('returns a generic 500 for non-Stripe errors', async () => {
+  it('logs non-Stripe errors and returns a sanitized 500', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const err = new Error('hono-stripe: Stripe secret key not found.')
     const res = await makeApp(() => {
-      throw new Error('database exploded')
+      throw err
     }).request('/boom')
+
+    expect(consoleError).toHaveBeenCalledWith(err)
     expect(res.status).toBe(500)
-    const text = await res.text()
-    expect(text).toContain('internal_error')
-    expect(text).not.toContain('exploded')
+    expect(await res.json()).toEqual({
+      error: { type: 'internal_error', message: 'Internal server error' },
+    })
   })
 
-  it('delegates non-Stripe errors to options.fallback when given', async () => {
+  it('delegates non-Stripe errors to options.fallback without logging', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     const res = await makeApp(
       () => {
         throw new Error('custom')
@@ -172,6 +228,7 @@ describe('stripeErrorHandler', () => {
     ).request('/boom')
     expect(res.status).toBe(503)
     expect(await res.text()).toBe('handled: custom')
+    expect(consoleError).not.toHaveBeenCalled()
   })
 
   it('uses statusCode for unknown StripeError subclasses with 4xx', async () => {
@@ -180,7 +237,9 @@ describe('stripeErrorHandler', () => {
       message: 'weird',
       statusCode: 422,
     } as never)
-    const res = await makeApp(() => { throw err }).request('/boom')
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
     expect(res.status).toBe(422)
   })
 })

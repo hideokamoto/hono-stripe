@@ -3,26 +3,22 @@ import { HTTPException } from 'hono/http-exception'
 import type Stripe from 'stripe'
 import type { StripeWebhookHandlers } from '../webhooks'
 import {
-  billingSyncHandlers,
-  mapSubscription,
-  syncSubscriptionFromApi,
-  type BillingSyncOptions,
-} from './sync'
-import {
-  getBillingState,
-  requirePlanMiddleware,
   type BillingEnv,
   type BillingState,
   type BillingVariables,
   type GetStateOptions,
+  getBillingState,
   type PlansConfig,
   type RequirePlanOptions,
+  requirePlanMiddleware,
 } from './entitlement'
-import type {
-  BillingStore,
-  BillingStoreResolver,
-  BillingSubscriptionRow,
-} from './types'
+import {
+  type BillingSyncOptions,
+  billingSyncHandlers,
+  mapSubscription,
+  syncSubscriptionFromApi,
+} from './sync'
+import type { BillingStore, BillingStoreResolver, BillingSubscriptionRow } from './types'
 import { resolveBillingStore } from './types'
 
 const DEFAULT_USER_ID_KEY = 'user_id'
@@ -121,8 +117,7 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
 
     getState,
 
-    getSubscriptions: async (c) =>
-      storeOf(c).getSubscriptionsByUserId(await requireUserId(c)),
+    getSubscriptions: async (c) => storeOf(c).getSubscriptionsByUserId(await requireUserId(c)),
 
     requirePlan: (plan, opts) =>
       requirePlanMiddleware(
@@ -179,33 +174,33 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
   return billing
 }
 
-export { billingSyncHandlers, syncSubscriptionFromApi, mapSubscription }
 export {
-  getBillingState,
-  pickBestSubscription,
-  matchPlan,
-  requirePlanMiddleware,
   DEFAULT_ENTITLED_STATUSES,
+  getBillingState,
+  matchPlan,
+  pickBestSubscription,
+  requirePlanMiddleware,
 } from './entitlement'
+export { BILLING_SCHEMA_PG, BILLING_SCHEMA_SQLITE } from './schema'
+export { memoryBillingStore } from './store/memory'
+export type { SqlBillingStoreOptions, SqlDialect, SqlExecutor } from './store/sql'
+export { sqlBillingStore } from './store/sql'
 export type {
-  BillingState,
-  BillingEnv,
-  BillingVariables,
-  GetStateOptions,
-  PlansConfig,
-  RequirePlanOptions,
-  BillingSyncOptions,
-}
-export type {
+  BillingCustomerRow,
   BillingStore,
   BillingStoreResolver,
-  BillingCustomerRow,
   BillingSubscriptionRow,
   SubscriptionWriteResult,
   UpsertSubscriptionOptions,
 } from './types'
 export { resolveBillingStore } from './types'
-export { memoryBillingStore } from './store/memory'
-export { sqlBillingStore } from './store/sql'
-export type { SqlExecutor, SqlDialect, SqlBillingStoreOptions } from './store/sql'
-export { BILLING_SCHEMA_SQLITE, BILLING_SCHEMA_PG } from './schema'
+export type {
+  BillingEnv,
+  BillingState,
+  BillingSyncOptions,
+  BillingVariables,
+  GetStateOptions,
+  PlansConfig,
+  RequirePlanOptions,
+}
+export { billingSyncHandlers, mapSubscription, syncSubscriptionFromApi }
