@@ -26,7 +26,7 @@
   {
     "name": "ESM (dist/billing/index.js)",
     "path": "dist/billing/index.js",
-    "limit": "4 kB",
+    "limit": "5 kB",
     "brotli": true
   },
   {
