@@ -123,6 +123,6 @@
     "vitest": "^5.0.0"
   },
   "dependencies": {
-    "stripe-decline-codes": "^0.2.0"
+    "stripe-decline-codes": "^0.3.0"
   }
 }
