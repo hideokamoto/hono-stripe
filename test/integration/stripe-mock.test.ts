@@ -20,6 +20,7 @@ const buildApp = (options: Parameters<typeof stripeMiddleware>[0]) => {
   app.onError(stripeErrorHandler())
   app.use(stripeMiddleware(options))
   app.post('/payment-intents', async (c) => {
+    // hono 5 types `json()` as `unknown`; hono 4 as `any`. Annotate so both typecheck.
     const body = await c.req.json<Stripe.PaymentIntentCreateParams>()
     return c.json(await c.var.stripe.paymentIntents.create(body))
   })
