@@ -11,7 +11,7 @@
     "deploy": "astro build && wrangler deploy"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.42.5",
+    "@astrojs/starlight": "^0.43.0",
     "astro": "^7.2.10",
     "starlight-typedoc": "^0.23.1",
     "typedoc": "0.28.x",
