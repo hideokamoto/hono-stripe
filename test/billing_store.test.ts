@@ -161,12 +161,10 @@ describe('sql store — pg-shaped rows (int8 arrives as string)', () => {
             ? JSON.stringify(p)
             : p,
       )
-      let rows: Record<string, unknown>[] = []
-      if (/returning/i.test(sql) || /^\s*select/i.test(sql)) {
-        rows = stmt.all(...(bound as never[])) as Record<string, unknown>[]
-      } else {
-        stmt.run(...(bound as never[]))
-      }
+      const rows =
+        /returning/i.test(sql) || /^\s*select/i.test(sql)
+          ? (stmt.all(...(bound as never[])) as Record<string, unknown>[])
+          : (stmt.run(...(bound as never[])), [] as Record<string, unknown>[])
       return rows.map((r) =>
         Object.fromEntries(
           Object.entries(r).map(([k, v]) => [k, typeof v === 'number' ? String(v) : v]),

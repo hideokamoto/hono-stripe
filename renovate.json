@@ -1,4 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>hideokamoto/renovate-config"]
+  "extends": ["github>hideokamoto/renovate-config"],
+  "packageRules": [
+    {
+      "description": "docs/ and examples/ are not part of the published package. A fix(deps) commit for them would make semantic-release publish a new hono-stripe version for a change that does not touch src/, so give them chore commits and let them merge like other chore-type updates.",
+      "matchFileNames": ["docs/package.json", "examples/**/package.json"],
+      "semanticCommitType": "chore",
+      "automerge": true
+    }
+  ]
 }
