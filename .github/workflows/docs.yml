@@ -12,8 +12,10 @@ on:
   push:
     branches: [main]
     paths: ["docs/**", "src/**", "pnpm-lock.yaml", ".github/workflows/docs.yml"]
+  # No `paths` filter on pull_request: a dependency update that only touches
+  # pnpm-lock.yaml (most Renovate PRs) must still build the docs, and a path-filtered
+  # workflow cannot be a required status check (PRs it skips would wait forever).
   pull_request:
-    paths: ["docs/**", "src/**"]
   workflow_dispatch:
 
 jobs:
