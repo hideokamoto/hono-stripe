@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import type Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stripeErrorHandler } from '../../src/errors'
 import { stripeMiddleware } from '../../src/middleware'
@@ -19,7 +20,7 @@ const buildApp = (options: Parameters<typeof stripeMiddleware>[0]) => {
   app.onError(stripeErrorHandler())
   app.use(stripeMiddleware(options))
   app.post('/payment-intents', async (c) => {
-    const body = await c.req.json()
+    const body = await c.req.json<Stripe.PaymentIntentCreateParams>()
     return c.json(await c.var.stripe.paymentIntents.create(body))
   })
   return app
