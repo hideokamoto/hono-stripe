@@ -4,12 +4,14 @@
 
 One install covers the whole server-side Stripe integration:
 
-| Module                | What you get                                                                                                   |
-| --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `hono-stripe`         | Stripe client middleware (`c.var.stripe`), Stripe→HTTP error mapping for `app.onError`                         |
-| `hono-stripe/webhook` | `stripeWebhook` — verify + **typed per-event routing** + delivery dedupe (in-memory, or your own atomic store) |
-| `hono-stripe/testing` | Real-signature webhook fixtures for tests and local dev — no `stripe listen` required                          |
-| `hono-stripe/ui`      | hono/jsx (HonoX) components that render a working Payment Element form — no React                              |
+| Module                | What you get                                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `hono-stripe`         | Stripe client middleware (`c.var.stripe`), Stripe→HTTP error mapping for `app.onError`                          |
+| `hono-stripe/webhook` | `stripeWebhook` — verify + **typed per-event routing** + delivery dedupe (in-memory, or your own atomic store)  |
+| `hono-stripe/testing` | Real-signature webhook fixtures for tests and local dev — no `stripe listen` required                           |
+| `hono-stripe/ui`      | hono/jsx (HonoX) components that render a working Payment Element form — no React                               |
+| `hono-stripe/billing` | `stripeBilling` — local subscription mirror + `requirePlan` gating, with a model-checked webhook sync protocol  |
+| `hono-stripe/ec`      | `stripeCart` — shopping cart on weak KV stores (one key per line), cart→Checkout→drain with fulfillment handoff |
 
 It handles the edge-runtime gotchas for you (`createFetchHttpClient`, async
 webhook verification via WebCrypto) and keeps `stripe`/`hono` as peer
@@ -30,8 +32,7 @@ npm install hono-stripe stripe hono
 ```ts
 import { Hono } from 'hono'
 import { stripeMiddleware, getStripe, stripeErrorHandler, type StripeEnv } from 'hono-stripe'
-import type { StripeClientSecretResponse } from 'hono-stripe/ui'
-import { d1EventStore, stripeWebhook } from 'hono-stripe/webhook'
+import { stripeWebhook } from 'hono-stripe/webhook'
 
 type Bindings = {
   STRIPE_SECRET_KEY: string
@@ -52,8 +53,7 @@ app.post('/api/payment-intent', async (c) => {
   // Decide the amount on the server (e.g. from a price id / cart lookup),
   // never trust an amount sent by the client.
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
-  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
+  return c.json({ clientSecret: intent.client_secret })
 })
 
 // Verify + route + dedupe in one middleware. `event.data.object` is typed
@@ -62,7 +62,7 @@ app.post(
   '/api/webhook',
   stripeWebhook({
     // c.env only exists at request time — resolve the store lazily per request.
-    // Atomic claims on D1 (table schema in the webhooks guide).
+    // Your atomic StripeEventStore (D1 example in the webhooks guide).
     dedupe: (c) => d1EventStore(c.env.DB),
     on: {
       'payment_intent.succeeded': (event) => {
@@ -91,15 +91,13 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { stripeMiddleware, getStripe, type StripeEnv } from 'hono-stripe'
-import type { StripeClientSecretResponse } from 'hono-stripe/ui'
 
 const app = new Hono<StripeEnv>()
 app.use(stripeMiddleware()) // reads process.env.STRIPE_SECRET_KEY
 
 app.post('/api/payment-intent', async (c) => {
   const intent = await getStripe(c).paymentIntents.create({ amount: 1400, currency: 'usd' })
-  if (!intent.client_secret) throw new Error('PaymentIntent has no client_secret')
-  return c.json({ clientSecret: intent.client_secret } satisfies StripeClientSecretResponse)
+  return c.json({ clientSecret: intent.client_secret })
 })
 
 serve(app)
@@ -144,13 +142,8 @@ app.post(
 ```
 
 The Stripe client for verification comes from `c.var.stripe` when
-`stripeMiddleware()` has run; otherwise `stripeWebhook` and
-`verifyStripeSignature` build one from `apiKey` / `STRIPE_SECRET_KEY`
-(verification is local HMAC — no API call).
-
-Pass your app's Env as `stripeWebhook<AppEnv>({ ... })` to type `c.env` in
-handlers, `secret` and `dedupe`. TypeScript does not infer it from
-`app.post(...)`, so without it `c.env` is `any`.
+`stripeMiddleware()` has run; otherwise `stripeWebhook` builds one from
+`apiKey` / `STRIPE_SECRET_KEY` (verification is local HMAC — no API call).
 
 - A handler may `return c.json(...)` / `Response` (sent verbatim) or return
   nothing (`200 { received: true }`).
@@ -163,8 +156,7 @@ handlers, `secret` and `dedupe`. TypeScript does not infer it from
 
 ### `StripeEventStore`
 
-`d1EventStore(db, { table?, keyPrefix? })` covers Cloudflare D1. For another
-backend (Durable Objects, Upstash, Postgres), implement two methods:
+Bring your own backend (D1, Upstash, DB) by implementing two methods:
 
 ```ts
 interface StripeEventStore {
@@ -178,8 +170,8 @@ concurrent deliveries of one event run the handler once; the claim is released
 if the handler throws or returns non-2xx. `memoryEventStore()` is provided for
 dev and single-process use. **Workers KV is eventually consistent and cannot
 provide an atomic claim — do not use it for dedupe.** See the
-[webhooks guide](docs/src/content/docs/guides/webhooks.md) for the D1 table
-schema and a DynamoDB example. Default retention is 3 days.
+[webhooks guide](docs/src/content/docs/guides/webhooks.md) for D1 /
+DynamoDB examples. Default retention is 3 days.
 
 ## Testing — `hono-stripe/testing`
 
@@ -211,11 +203,11 @@ const res = await app.request(
 expect(res.status).toBe(200)
 ```
 
-| Export                                                                 | Purpose                                                                                                   |
-| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `signStripePayload(payload, secret, timestamp?)`                       | `t=...,v1=...` header value; backdate `timestamp` to test tolerance handling                              |
-| `createTestEvent(type, object, options?)`                              | The typed event a `stripeWebhook` handler receives for `type`; `object` is a deep-partial of the resource |
-| `createWebhookRequest(event \| payload, { secret, url?, timestamp? })` | `Request` with a valid signature, ready for `app.request()` or `fetch`                                    |
+| Export                                                                 | Purpose                                                                      |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `signStripePayload(payload, secret, timestamp?)`                       | `t=...,v1=...` header value; backdate `timestamp` to test tolerance handling |
+| `createTestEvent(type, object, options?)`                              | `Stripe.Event`-shaped fixture around your `data.object`                      |
+| `createWebhookRequest(event \| payload, { secret, url?, timestamp? })` | `Request` with a valid signature, ready for `app.request()` or `fetch`       |
 
 ## Billing — `hono-stripe/billing`
 
@@ -276,6 +268,60 @@ isn't denied because a newer sub wins the deterministic "best" pick. When the
 `user` resolver can't resolve a user (returns nullish or throws), entitlement
 APIs respond `401`. Use `BillingEnv` to type `c.var.billing`.
 
+## Carts — `hono-stripe/ec`
+
+A shopping-cart layer designed for weak key-value stores (Workers KV, edge
+caches): one KV key per cart line (`cart:{id}:item:{priceId}`), pure
+put/delete mutations (never read-modify-write), checkout = snapshot →
+charge → drain only snapshotted keys. The protocol is model-checked for
+concurrent tabs, stale reads, and mid-checkout writes — see `spec/`.
+
+```ts
+import { stripeCart, kvCartStore } from 'hono-stripe/ec'
+import { stripeWebhook } from 'hono-stripe/webhook'
+
+const cart = stripeCart({
+  store: (c) => kvCartStore(c.env.CART, { ttlSeconds: 86_400 }),
+  user: (c) => c.get('authUser')?.id ?? c.get('sessionId'),
+  // Runs after a payment session drains — items IS the charged snapshot.
+  onDrained: async ({ cartId, items }) => {
+    await createOrder(cartId, items)
+  },
+})
+
+app.post('/cart/add', async (c) => {
+  await cart.set(c, 'price_abc', 2)
+  return c.json(await cart.items(c))
+})
+
+app.post('/checkout', async (c) => {
+  const { params } = await cart.checkout(c, {
+    params: { success_url: 'https://app/ok', cancel_url: 'https://app/cart' },
+  })
+  const session = await getStripe(c).checkout.sessions.create(params)
+  return c.redirect(session.url!)
+})
+
+// Drains the snapshotted lines on checkout.session.completed, then calls
+// onDrained with the session's line items.
+app.post('/webhook', stripeWebhook({ on: cart.handlers }))
+```
+
+| Export                                         | Purpose                                                                                |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `stripeCart(options)`                          | Factory: `items`, `set`, `remove`, `clear`, `merge`, `checkout`, `drain`, `handlers`   |
+| `kvCartStore(kv, { keyPrefix?, ttlSeconds? })` | Workers KV adapter — one key per line, `expirationTtl` cleanup, full `list` pagination |
+| `memoryCartStore()`                            | Dev/tests — single-process only                                                        |
+
+`checkout` refuses empty carts and stamps `client_reference_id` so the
+webhook drains the right cart; `merge(c, anonCartId)` folds an anonymous
+cart into the user's on login. Known boundary on weak stores: a stale
+snapshot can charge a line the user already removed, and a TTL'd line can
+expire mid-checkout — Stripe Checkout's confirmation page shows the real
+line items, so surface them server-side. Recurring prices belong to
+`hono-stripe/billing`, not carts — checkout sessions are `mode: 'payment'`
+only.
+
 ## Payment UI — `hono-stripe/ui`
 
 Server-render a working [stripe-pwa-elements](https://github.com/stripe/stripe-pwa-elements)
@@ -288,7 +334,7 @@ import { StripePaymentForm } from 'hono-stripe/ui'
 app.get('/', (c) =>
   c.html(
     <StripePaymentForm
-      endpoint="/api/payment-intent" // POST → StripeClientSecretResponse
+      endpoint="/api/payment-intent" // POST → { clientSecret, publishableKey? }
       publishableKey={c.env.STRIPE_PUBLISHABLE_KEY}
     />,
   ),
@@ -299,12 +345,7 @@ Two modes:
 
 - **`endpoint`**: the browser POSTs to your endpoint and assigns the returned
   `clientSecret` to the element (e.g. a PaymentIntent or Checkout Session
-  created via `getStripe(c)` above). Type the response body with
-  `satisfies StripeClientSecretResponse`, as in the quick start. `body` is
-  POSTed as JSON: use it for a key the server looks up and verifies, such as
-  a cart id, never for an amount. If the request fails, a `role="alert"`
-  element shows the response's `error.userMessage` (as `stripeErrorHandler`
-  sends) or else `errorMessage`.
+  created via `getStripe(c)` above).
 - **`clientSecret`**: pass a secret created during SSR — rendered as an element
   attribute, no client-side fetch.
 
@@ -382,7 +423,7 @@ from [stripe-decline-codes](https://github.com/hideokamoto/stripe-decline-codes)
 | Other `StripeError` with 4xx `statusCode`                   | that status |                                                                                                                           |
 | Other `StripeError`                                         | 502         |                                                                                                                           |
 | `HTTPException`                                             | untouched   | pass-through                                                                                                              |
-| Anything else                                               | 500         | generic body; the error is logged with `console.error`. Or `options.fallback(err, c)`                                     |
+| Anything else                                               | 500         | or `options.fallback(err, c)`                                                                                             |
 
 ### `getStripe(c)`
 
