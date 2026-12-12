@@ -25,9 +25,12 @@ Run from the repo root with `pnpm -C docs <script>` (or `--filter hono-stripe-do
 
 ## CI
 
-`.github/workflows/docs.yml` builds on PRs touching `docs/`/`src/` and deploys
-on `main`. Requires repo secrets `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID`.
+`.github/workflows/docs.yml` only builds on PRs touching `docs/`/`src/`.
+Deployment runs on CircleCI (`deploy-docs` pipeline, config source
+`circleci-configurations` `workflows/deployment/cloudflare-workers.yaml`) on pushes
+to `main`, via `pnpm run deploy` with the `cloudflare` context
+(`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`). No Cloudflare secrets are
+stored in this repository.
 
 After the first deploy, set `site` in `astro.config.mjs` to the workers.dev URL
 so the sitemap is emitted.
