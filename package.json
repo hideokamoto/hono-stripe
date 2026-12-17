@@ -69,7 +69,8 @@
     "size:json": "size-limit --json",
     "docs:dev": "pnpm -C docs dev",
     "docs:build": "pnpm -C docs build",
-    "docs:deploy": "pnpm -C docs deploy",
+    "docs:deploy": "pnpm -C docs run deploy",
+    "deploy": "pnpm run docs:deploy",
     "prepublishOnly": "pnpm run build",
     "prepare": "husky"
   },
