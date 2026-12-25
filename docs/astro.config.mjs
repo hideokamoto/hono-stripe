@@ -20,6 +20,7 @@ export default defineConfig({
           entryPoints: [
             '../src/index.ts',
             '../src/billing/index.ts',
+            '../src/ec/index.ts',
             '../src/webhooks.ts',
             '../src/testing.ts',
             '../src/ui.tsx',
