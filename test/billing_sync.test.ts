@@ -204,6 +204,68 @@ describe('sync vectors (spec/quint/billing_sync_2ev.qnt)', () => {
   }
 })
 
+describe('tie refetch (spec/quint/billing_refetch.qnt)', () => {
+  for (const [name, makeStore] of [
+    ['memory', () => memoryBillingStore()],
+    ['sqlite', makeSqliteStore],
+  ] as const) {
+    it(`a slow refetch never overwrites a newer row — ${name}`, async () => {
+      const store = makeStore()
+      await store.upsertSubscription(mapSubscription(makeSub(1), 'u1', 1))
+      let truth = 2
+      let releaseSlow = () => {}
+      let markSlowStarted = () => {}
+      const slowStarted = new Promise<void>((resolve) => {
+        markSlowStarted = resolve
+      })
+      let calls = 0
+      const retrieve = vi.fn(() => {
+        const sub = makeSub(truth)
+        calls += 1
+        if (calls !== 2) return Promise.resolve(sub)
+        markSlowStarted()
+        return new Promise<Stripe.Subscription>((resolve) => {
+          releaseSlow = () => resolve(sub)
+        })
+      })
+      const stripe = { subscriptions: { retrieve } } as unknown as Stripe
+      const c = { get: () => stripe } as never
+      const handler = billingSyncHandlers({ store })['customer.subscription.updated']
+      const tied = handler?.(makeEvent<Stripe.CustomerSubscriptionUpdatedEvent>(1), c)
+      await slowStarted
+      truth = 3
+      await handler?.({ ...makeEvent<Stripe.CustomerSubscriptionUpdatedEvent>(2), created: 2 }, c)
+      releaseSlow()
+      await tied
+      const row = await store.getSubscription('sub_1')
+      expect(versionOf(row)).toBe(3)
+      expect(row?.lastEventCreated).toBe(2)
+    })
+  }
+
+  it('gives up with an error (so Stripe redelivers) when the row never settles', async () => {
+    const store = memoryBillingStore()
+    await store.upsertSubscription(mapSubscription(makeSub(1), 'u1', 1))
+    const stripe = {
+      subscriptions: {
+        retrieve: vi.fn(async () => {
+          const revision = (await store.getSubscription('sub_1'))?.revision
+          await store.upsertSubscription(mapSubscription(makeSub(1), 'u1', 1), {
+            ifRevision: revision,
+          })
+          return makeSub(1)
+        }),
+      },
+    } as unknown as Stripe
+    const handler = billingSyncHandlers({ store })['customer.subscription.updated']
+    await expect(
+      handler?.(makeEvent<Stripe.CustomerSubscriptionUpdatedEvent>(1), {
+        get: () => stripe,
+      } as never),
+    ).rejects.toThrow('kept changing')
+  })
+})
+
 describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
   it('does not write a subscription whose userId is unresolvable', async () => {
     const store = memoryBillingStore()
@@ -253,6 +315,66 @@ describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
     } as unknown as Stripe.CheckoutSessionCompletedEvent
     await handlers['checkout.session.completed']?.(event, c)
     expect((await store.getCustomerByUserId('u_ref'))?.stripeCustomerId).toBe('cus_1')
+    // The subscription's own metadata says u1 — the resolved owner still wins,
+    // now and on later subscription events.
+    expect((await store.getSubscription('sub_1'))?.userId).toBe('u_ref')
+    await handlers['customer.subscription.updated']?.(
+      { ...makeEvent<Stripe.CustomerSubscriptionUpdatedEvent>(9), created: 9 },
+      c,
+    )
+    expect((await store.getSubscription('sub_1'))?.userId).toBe('u_ref')
+  })
+
+  it('checkout re-owns a subscription row that arrived first, and repairs a partial relink', async () => {
+    const store = memoryBillingStore()
+    const handlers = billingSyncHandlers({ store })
+    const stripe = {
+      subscriptions: { retrieve: vi.fn().mockResolvedValue(makeSub(1)) },
+    } as unknown as Stripe
+    const c = { get: () => stripe } as never
+    await handlers['customer.subscription.created']?.(
+      { ...makeEvent<Stripe.CustomerSubscriptionCreatedEvent>(1), created: 7 },
+      c,
+    )
+    expect((await store.getSubscription('sub_1'))?.userId).toBe('u1')
+    const event = {
+      id: 'evt_c',
+      type: 'checkout.session.completed',
+      created: 5, // older than the stored row: the sync itself is stale
+      data: {
+        object: {
+          id: 'cs_1',
+          mode: 'subscription',
+          client_reference_id: 'u_ref',
+          customer: 'cus_1',
+          subscription: 'sub_1',
+        },
+      },
+    } as unknown as Stripe.CheckoutSessionCompletedEvent
+    const cascade = store.relinkCustomer
+    store.relinkCustomer = vi.fn().mockRejectedValueOnce(new Error('db down'))
+    await expect(handlers['checkout.session.completed']?.(event, c)).rejects.toThrow('db down')
+    store.relinkCustomer = cascade
+    await handlers['checkout.session.completed']?.(event, c) // Stripe's retry
+    expect((await store.getSubscription('sub_1'))?.userId).toBe('u_ref')
+  })
+
+  it('keeps syncing a subscription whose customer was displaced', async () => {
+    const store = memoryBillingStore()
+    const handlers = billingSyncHandlers({ store })
+    await store.upsertSubscription(
+      mapSubscription({ ...makeSub(1), metadata: {} } as Stripe.Subscription, 'u1', 1),
+    )
+    const stripe = {
+      subscriptions: {
+        retrieve: vi.fn().mockResolvedValue({ ...makeSub(2), metadata: {}, status: 'canceled' }),
+      },
+    } as unknown as Stripe
+    await handlers['customer.subscription.deleted']?.(
+      { ...makeEvent<Stripe.CustomerSubscriptionDeletedEvent>(2), created: 2 },
+      { get: () => stripe } as never,
+    )
+    expect(await store.getSubscription('sub_1')).toMatchObject({ userId: 'u1', status: 'canceled' })
   })
 
   it('resolves userId from subscription.metadata when the session carries only a subscription id', async () => {

@@ -58,6 +58,8 @@ export interface BillingState {
    * `requirePlan` gates on this set.
    */
   entitledPlans: string[]
+  /** The statuses `entitledPlans` and `entitled` were computed for. */
+  allowedStatuses: readonly string[]
   /** Best subscription's Stripe status, or null when none exists. */
   status: string | null
   /** status ∈ allowedStatuses (default: active, trialing). */
@@ -100,7 +102,8 @@ export const getBillingState = async (
   plans: PlansConfig = {},
   options?: GetStateOptions,
 ): Promise<BillingState> => {
-  const allowed = new Set(options?.allowedStatuses ?? DEFAULT_ENTITLED_STATUSES)
+  const allowedStatuses = options?.allowedStatuses ?? DEFAULT_ENTITLED_STATUSES
+  const allowed = new Set<string>(allowedStatuses)
   const [subs, customer] = await Promise.all([
     store.getSubscriptionsByUserId(userId),
     store.getCustomerByUserId(userId),
@@ -119,6 +122,7 @@ export const getBillingState = async (
     customerId: customer?.stripeCustomerId ?? best?.stripeCustomerId ?? null,
     plan: best ? matchPlan(best.priceIds, plans) : null,
     entitledPlans,
+    allowedStatuses,
     status: best?.status ?? null,
     entitled: best !== null && allowed.has(best.status),
     subscription: best,
