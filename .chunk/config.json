@@ -12,7 +12,7 @@
     },
     {
       "name": "spec-verify",
-      "run": "for i in convPayloadAtomic convFetchLwwAtomic convFetchGuardAtomic convFetchTieAtomic convPayloadKv convFetchGuardKv convFetchTieKv neverAhead; do echo ===$i; quint verify spec/quint/billing_sync_2ev.qnt --invariant=$i --max-steps=12 2>&1 | tail -2; done; for i in convForce convCas; do echo ===$i; quint verify spec/quint/billing_refetch.qnt --invariant=$i --max-steps=14 2>&1 | tail -2; done",
+      "run": "spec/tools/verify.sh",
       "remote": true
     },
     {

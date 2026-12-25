@@ -44,7 +44,6 @@ Apply the shipped DDL with your own migration tool. `d1EventStore` in step 4
 also needs its `stripe_events` table — create it with the DDL in the
 [webhooks guide](/guides/webhooks/) before you enable the webhook.
 
-
 ```ts
 import { BILLING_SCHEMA_SQLITE, BILLING_SCHEMA_PG } from 'hono-stripe/billing/schema'
 ```
