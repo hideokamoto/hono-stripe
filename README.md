@@ -110,8 +110,8 @@ serve(app)
 `stripeWebhook` composes the three things every Stripe webhook endpoint needs:
 
 1. **Verify** — `constructEventAsync` (async WebCrypto, Workers-safe). Missing
-   or bad signatures get a `400`, not a `500`, so Stripe doesn't retry
-   invalid requests.
+   or bad signatures get a `400`. Stripe retries any non-2xx response, so a
+   wrong signing secret shows up as repeated failed deliveries.
 2. **Route** — handlers keyed by event type, with `event.data.object` narrowed
    to the concrete resource type for every event type the SDK knows.
 3. **Dedupe** — Stripe retries deliveries for up to ~3 days. Pass a store to
