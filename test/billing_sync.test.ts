@@ -118,7 +118,7 @@ const replayAtomic = async (vector: Vector, store: BillingStore) => {
   const c = { get: (k: string) => (k === 'stripe' ? stripe : undefined) } as never
 
   const handlerPromises = new Map<number, Promise<unknown>>()
-  const mirrorLog: Array<{ step: string; version: number }> = []
+  const mirrorLog: Array<{ step: string; version: number; truth: number }> = []
 
   for (const action of vector.events) {
     if (action === 'emit') {
@@ -144,7 +144,7 @@ const replayAtomic = async (vector: Vector, store: BillingStore) => {
       if (!d) throw new Error(`${vector.name}: finish${seq} before deliver`)
       d.resolve(makeSub(d.captured))
       await handlerPromises.get(seq)
-      mirrorLog.push({ step: action, version: versionOf(await getMirror(store)) })
+      mirrorLog.push({ step: action, version: versionOf(await getMirror(store)), truth })
       continue
     }
     // KV-phase actions are replayed by the kv store test, not here.
@@ -196,8 +196,8 @@ describe('sync vectors (spec/quint/billing_sync_2ev.qnt)', () => {
           const { store, mirrorLog } = await replayAtomic(vector, makeStore())
           // Every schedule must converge: verified invariant transplanted to code.
           expect(versionOf(await getMirror(store)), vector.events.join(' ')).toBe(2)
-          // neverAhead: mirror never reports a version beyond Stripe truth.
-          for (const s of mirrorLog) expect(s.version).toBeLessThanOrEqual(2)
+          // neverAhead: at no step is the mirror beyond Stripe's truth at that step.
+          for (const s of mirrorLog) expect(s.version, s.step).toBeLessThanOrEqual(s.truth)
         })
       }
     })
