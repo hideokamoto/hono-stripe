@@ -66,6 +66,11 @@ describe('StripePaymentForm', () => {
     expect(html).not.toContain('fetch(')
   })
 
+  it('does not call the endpoint when a clientSecret is given', async () => {
+    const html = await render(<StripePaymentForm clientSecret="pi_1_secret" endpoint="/api/pi" />)
+    expect(html).not.toContain('fetch(')
+  })
+
   it('gives each form a unique id and targets it in its bootstrap', async () => {
     const html = await render(
       <>

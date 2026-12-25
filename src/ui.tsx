@@ -81,8 +81,8 @@ export interface StripePaymentFormProps {
   errorMessage?: string
   /**
    * A `client_secret` created during SSR (via `getStripe(c)` in the same
-   * request). When set, no fetch is made and the secret is rendered as an
-   * element attribute directly.
+   * request). When set, no fetch is made (`endpoint` is ignored) and the
+   * secret is rendered as an element attribute directly.
    */
   clientSecret?: string
   /**
@@ -134,7 +134,7 @@ export const StripePaymentForm: FC<StripePaymentFormProps> = (props) => {
         checkout-session-client-secret={isCheckout ? props.clientSecret : undefined}
       />
       <StripeElementsScript src={props.src} />
-      {props.endpoint ? (
+      {!props.clientSecret ? (
         <>
           <p id={`${id}-error`} role="alert" hidden />
           <script type="module" dangerouslySetInnerHTML={{ __html: bootstrapScript(id, props) }} />
