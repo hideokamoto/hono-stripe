@@ -320,6 +320,67 @@ describe('billing middleware', () => {
     expect(reads()).toBe(4)
   })
 
+  it('a gate with custom allowedStatuses does not loosen the default gate after it', async () => {
+    const store = memoryBillingStore()
+    await store.upsertSubscription(row({ status: 'past_due', priceIds: ['price_pro'] }))
+    const b = stripeBilling({ store, plans: { pro: 'price_pro' }, user: () => 'u1' })
+    const grace = b.requirePlan('pro', { allowedStatuses: ['past_due'] })
+    const app = new Hono<BillingEnv>()
+    app.get('/gate', grace, b.requirePlan('pro'), (c) => c.text('ok'))
+    app.get('/middleware', grace, b.middleware(), (c) => c.json(c.var.billing.entitled))
+    expect((await app.request('/gate')).status).toBe(403)
+    expect(await (await app.request('/middleware')).json()).toBe(false)
+  })
+
+  describe('syncFromStripe', () => {
+    const setup = (subs: { id: string; customer: string; status: string }[]) => {
+      const store = memoryBillingStore()
+      const full = subs.map((s) => ({ ...s, metadata: {}, items: { data: [] } }))
+      const list = vi.fn(async (p: { customer: string }) => ({
+        data: full.filter((s) => s.customer === p.customer),
+      }))
+      const retrieve = vi.fn(async (id: string) => full.find((s) => s.id === id))
+      const c = {
+        get: (k: string) => (k === 'stripe' ? { subscriptions: { list, retrieve } } : undefined),
+      } as never
+      return { store, c, list, billing: stripeBilling({ store, user: () => 'u1' }) }
+    }
+
+    it('updates an existing row without moving lastEventCreated back', async () => {
+      const { store, c, billing } = setup([{ id: 'sub_1', customer: 'cus_1', status: 'canceled' }])
+      await store.upsertCustomer({
+        userId: 'u1',
+        stripeCustomerId: 'cus_1',
+        raw: null,
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      await store.upsertSubscription(row({ lastEventCreated: 10 }))
+      expect(await billing.syncFromStripe(c)).toEqual({ synced: 1 })
+      expect(await store.getSubscription('sub_1')).toMatchObject({
+        status: 'canceled',
+        lastEventCreated: 10,
+      })
+    })
+
+    it('finds the customer through subscription rows when there is no customer row', async () => {
+      const { store, c, billing } = setup([
+        { id: 'sub_1', customer: 'cus_1', status: 'canceled' },
+        { id: 'sub_2', customer: 'cus_1', status: 'active' },
+      ])
+      await store.upsertSubscription(row())
+      expect(await billing.syncFromStripe(c)).toEqual({ synced: 2 })
+      expect((await store.getSubscription('sub_1'))?.status).toBe('canceled')
+      expect((await store.getSubscription('sub_2'))?.userId).toBe('u1')
+    })
+
+    it('does not call Stripe for a user with no linked customer', async () => {
+      const { c, list, billing } = setup([])
+      expect(await billing.syncFromStripe(c)).toEqual({ synced: 0 })
+      expect(list).not.toHaveBeenCalled()
+    })
+  })
+
   it('BillingEnv types c.var.billing', async () => {
     const store = memoryBillingStore()
     await store.upsertSubscription(row({ priceIds: ['price_pro'] }))

@@ -122,7 +122,7 @@ const unique = vectors.filter((v) => !seen.has(v.signature) && seen.add(v.signat
 
 const files = []
 unique.forEach((v, i) => {
-  const name = `sync-${String(i).padStart(3, '0')}`
+  const name = `sync-${String(i).padStart(2, '0')}`
   const file = `${name}.json`
   writeFileSync(
     join(outDir, file),

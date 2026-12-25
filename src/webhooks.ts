@@ -62,8 +62,9 @@ export type StripeWebhookHandlers<E extends Env = DefaultEnv> = {
 
 /**
  * Combine per-event-type handler maps, preserving every handler. When the
- * same event type appears in multiple maps, handlers run in argument order
- * and the first non-undefined return value becomes the response. Useful for
+ * same event type appears in multiple maps, they all run in argument order —
+ * also after one returned a `Response` — and the first non-undefined return
+ * value becomes the response. A handler that throws stops the chain. Useful for
  * layering `billing.handlers` under your own:
  *
  * @example
@@ -86,7 +87,11 @@ export const mergeWebhookHandlers = <E extends Env = DefaultEnv>(
       // event-type literal, so the merged slot holds a narrowed handler.
       const next = handler as StripeWebhookHandler<Stripe.Event, E> | undefined
       merged[key] = prev
-        ? async (event, c) => (await prev(event, c)) ?? (await next?.(event, c))
+        ? async (event, c) => {
+            const first = await prev(event, c)
+            const second = await next?.(event, c)
+            return first ?? second
+          }
         : next
     }
   }

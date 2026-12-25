@@ -7,8 +7,9 @@ description: Signature verification, typed per-event routing, and delivery dedup
 `stripeWebhook` composes the three things every Stripe webhook endpoint needs:
 
 1. **Verify** — `constructEventAsync` (async WebCrypto, so it works on
-   Cloudflare Workers). Missing or invalid signatures return `400`, not `500`,
-   so Stripe doesn't retry unverifiable requests.
+   Cloudflare Workers). Missing or invalid signatures return `400`.
+   Stripe retries any non-2xx response, so a wrong signing secret shows up as
+   repeated failed deliveries in the Dashboard.
 2. **Route** — handlers keyed by event type. `event.data.object` is narrowed
    to the concrete resource type (`Stripe.PaymentIntent`,
    `Stripe.Checkout.Session`, …) for every event type the installed SDK knows.
@@ -47,7 +48,8 @@ app.post(
 
 - Return a `Response` (`c.json(...)`, `c.text(...)`, …) to control the reply,
   or nothing for the default `200 { received: true }`.
-- Throwing surfaces as a `500` via Hono error handling → Stripe retries. Since
+- Throwing goes to Hono's error handling: a `500` by default, or the status of
+  a thrown `HTTPException` / your own `onError`. Stripe retries any non-2xx. Since
   the dedupe claim is released when the handler throws (or returns a non-2xx
   `Response`), retried deliveries are processed normally.
 

@@ -18,9 +18,9 @@ import { d1EventStore, stripeWebhook, mergeWebhookHandlers } from 'hono-stripe/w
 Every `checkout.session.completed` / `customer.subscription.*` webhook event
 re-fetches the subscription from the Stripe API and writes it through an
 **atomic timestamp guard** in the store — an older or duplicate delivery can
-never regress the mirror. When two events share the same second, the mirror
-row is re-read from the API and written unconditionally. This ordering
-protocol was model-checked (Quint/Alloy, `spec/`) and is the only variant
+never regress the mirror. When two events share the same second, the
+subscription is fetched again and written only if the row has not changed in
+the meantime. This ordering protocol was model-checked (Quint/Alloy, `spec/`) and is the only variant
 proven to converge under duplicate, out-of-order, and concurrent deliveries.
 
 The store interface is `BillingStore`. Two adapters ship:
@@ -40,7 +40,10 @@ source of truth and project a denormalized view, repaired by
 
 ### 1. Create the tables
 
-Apply the shipped DDL with your own migration tool:
+Apply the shipped DDL with your own migration tool. `d1EventStore` in step 4
+also needs its `stripe_events` table — create it with the DDL in the
+[webhooks guide](/guides/webhooks/) before you enable the webhook.
+
 
 ```ts
 import { BILLING_SCHEMA_SQLITE, BILLING_SCHEMA_PG } from 'hono-stripe/billing/schema'
@@ -142,11 +145,17 @@ upstream auth middleware isn't mounted — entitlement APIs respond `401`
 
 ## userId resolution order
 
+At checkout:
+
 1. `checkout.session.completed`'s `client_reference_id`
 2. Checkout Session metadata
 3. Subscription metadata (`subscription.metadata.user_id` — or your
    `userIdKey`)
-4. Customer metadata / existing `stripe_customers` row
+4. Existing `stripe_customers` row, then customer metadata
+
+The result is stored in `stripe_customers`, and that link then decides the
+owner of every subscription of the customer. Metadata on the subscription is
+only used while the customer has no link.
 
 A paid subscription with no resolvable user is **not written** — it is
 reported via `warn` so you can reconcile, instead of silently producing an
@@ -162,5 +171,22 @@ idempotent by the timestamp guard).
 ## Reconciliation
 
 `billing.syncFromStripe(c)` re-reads the user's subscriptions from the API
-and rewrites the mirror — use it to repair drift, or to drive a first-time
-backfill for existing Stripe customers.
+and rewrites the mirror, including rows that already exist — use it to repair
+drift.
+
+It finds the Stripe customer through the user's `stripe_customers` row or
+their mirrored subscriptions. With neither, it returns `{ synced: 0 }` without
+calling Stripe. To backfill customers that existed before you added the
+webhook, link them first:
+
+```ts
+const now = Math.floor(Date.now() / 1000)
+await store.upsertCustomer({
+  userId,
+  stripeCustomerId: 'cus_...', // from your own records
+  raw: null,
+  createdAt: now,
+  updatedAt: now,
+})
+await billing.syncFromStripe(c, { userId })
+```
