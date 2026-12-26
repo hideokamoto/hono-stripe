@@ -5,9 +5,6 @@ import { requireEnvValue } from './context'
 import { getCryptoProvider, getStripeClient, shouldUseFetchHttpClient } from './runtime'
 import type { StripeMiddlewareOptions } from './types'
 
-const DEFAULT_SIGNATURE_HEADER = 'stripe-signature'
-const DEFAULT_API_KEY_VAR = 'STRIPE_SECRET_KEY'
-
 export interface VerifyStripeSignatureOptions
   extends Pick<StripeMiddlewareOptions, 'apiVersion' | 'config'> {
   /** Webhook signing secret (`whsec_...`). */
@@ -42,16 +39,19 @@ type VerificationClientOptions = Pick<
  * @internal
  */
 export const resolveStripeClient = (c: Context, options: VerificationClientOptions): Stripe => {
-  const existing = c.get('stripe') as Stripe | undefined
-  if (existing) return existing
-  const apiKeyVar = options.apiKeyVar ?? DEFAULT_API_KEY_VAR
-  const apiKey = requireEnvValue(
-    c,
-    options.apiKey,
-    apiKeyVar,
-    `hono-stripe: no Stripe client on context. Register stripeMiddleware(), or pass { apiKey } / set the "${apiKeyVar}" env value so a verification client can be built.`,
+  const apiKeyVar = options.apiKeyVar ?? 'STRIPE_SECRET_KEY'
+  return (
+    (c.get('stripe') as Stripe | undefined) ||
+    getStripeClient(
+      requireEnvValue(
+        c,
+        options.apiKey,
+        apiKeyVar,
+        `hono-stripe: no Stripe client on context. Register stripeMiddleware(), or pass { apiKey } / set the "${apiKeyVar}" env value so a verification client can be built.`,
+      ),
+      options,
+    )
   )
-  return getStripeClient(apiKey, options)
 }
 
 /**
@@ -102,7 +102,7 @@ export const constructVerifiedEvent = async (
   c: Context,
   options: VerifyStripeSignatureOptions,
 ): Promise<Stripe.Event> => {
-  const signature = c.req.header(options.signatureHeader ?? DEFAULT_SIGNATURE_HEADER)
+  const signature = c.req.header(options.signatureHeader ?? 'stripe-signature')
   if (!signature) {
     throw new HTTPException(400, {
       message: 'hono-stripe: missing Stripe signature header on webhook request.',
@@ -114,14 +114,13 @@ export const constructVerifiedEvent = async (
   // right one per runtime — its Node crypto provider on Node, SubtleCrypto on
   // the edge. Forcing SubtleCrypto onto Node would needlessly require a global
   // `crypto.subtle`, so we let stripe-node pick on Node.
-  const cryptoProvider = shouldUseFetchHttpClient() ? getCryptoProvider() : undefined
   try {
     return await stripe.webhooks.constructEventAsync(
       payload,
       signature,
       options.secret,
       options.tolerance,
-      cryptoProvider,
+      shouldUseFetchHttpClient() ? getCryptoProvider() : undefined,
     )
   } catch (err) {
     throw new HTTPException(400, {
