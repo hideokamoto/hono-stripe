@@ -1,7 +1,7 @@
 import { type Context, Hono } from 'hono'
 import type Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { memoryEventStore } from '../src/dedupe'
+import { memoryEventStore, type StripeEventLeaseStore } from '../src/dedupe'
 import { __resetCaches } from '../src/runtime'
 import { createTestEvent, createWebhookRequest } from '../src/testing'
 import type { StripeEnv } from '../src/types'
@@ -12,6 +12,7 @@ const API_KEY = 'sk_test_123'
 
 beforeEach(() => __resetCaches())
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   delete process.env.STRIPE_WEBHOOK_SECRET
@@ -163,11 +164,212 @@ describe('stripeWebhook', () => {
     // Let both deliveries reach the claim before the first handler finishes.
     await new Promise((r) => setTimeout(r, 20))
     release()
-    const bodies = await Promise.all([(await a).json(), (await b).json()])
+    const responses = await Promise.all([a, b])
 
     expect(handler).toHaveBeenCalledTimes(1)
-    expect(bodies).toContainEqual({ received: true })
-    expect(bodies).toContainEqual({ received: true, duplicate: true })
+    // The one that lost is refused, so Stripe retries it should the other fail.
+    expect(responses.map((res) => res.status).sort()).toEqual([200, 409])
+    const refused = responses.find((res) => res.status === 409)
+    expect(await refused?.json()).toEqual({ received: false, processing: true })
+
+    const retry = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_race')
+    expect(await retry.json()).toEqual({ received: true, duplicate: true })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['only claim and release', {}],
+    ['an unrelated start method', { start: async () => {} }],
+    ['unrelated start and complete methods', { start: async () => {}, complete: async () => {} }],
+    ['an unrelated abandon method', { abandon: async () => {} }],
+  ])('dedupes through claim on a store with %s', async (_name, methods) => {
+    const { claim, release } = memoryEventStore()
+    const handler = vi.fn()
+    const app = buildApp({
+      dedupe: { ...methods, claim, release },
+      on: { 'payment_intent.succeeded': handler },
+    })
+
+    const first = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_own')
+    const second = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_own')
+
+    expect(await first.json()).toEqual({ received: true })
+    expect(await second.json()).toEqual({ received: true, duplicate: true })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  describe('with a lease store', () => {
+    const failOnce = () =>
+      vi
+        .fn((): void => {})
+        .mockImplementationOnce(() => {
+          throw new Error('boom')
+        })
+    const appWith = (
+      dedupe: StripeEventLeaseStore,
+      handler: () => void,
+      options: { dedupeLeaseSeconds?: number; dedupeTtlSeconds?: number } = {},
+    ) => {
+      const app = buildApp({ dedupe, on: { 'payment_intent.succeeded': handler }, ...options })
+      app.onError((err, c) => c.text(err.message, 500))
+      return () => postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_1')
+    }
+
+    it('leases for 10 minutes and records for 3 days by default, or as configured', async () => {
+      const store = memoryEventStore()
+      const start = vi.spyOn(store, 'start')
+      const complete = vi.spyOn(store, 'complete')
+      const claim = vi.spyOn(store, 'claim')
+
+      await appWith(store, () => {})()
+      await store.release('evt_1')
+      await appWith(store, () => {}, { dedupeLeaseSeconds: 30, dedupeTtlSeconds: 60 })()
+
+      expect(start.mock.calls).toEqual([
+        ['evt_1', 600],
+        ['evt_1', 30],
+      ])
+      expect(complete.mock.calls).toEqual([
+        ['evt_1', 259_200],
+        ['evt_1', 60],
+      ])
+      expect(claim).not.toHaveBeenCalled()
+    })
+
+    it('refuses retries while a lease could not be ended, then runs the handler again', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const store = memoryEventStore()
+      vi.spyOn(store, 'abandon').mockRejectedValue(new Error('store down'))
+      const handler = failOnce()
+      const deliver = appWith(store, handler)
+
+      const failed = await deliver()
+      expect(failed.status).toBe(500)
+      expect(await failed.text()).toBe('boom')
+      expect(log).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('could not release evt_1 '),
+        new Error('store down'),
+      )
+      expect((await deliver()).status).toBe(409)
+
+      expect(handler).toHaveBeenCalledTimes(1)
+
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 601_000 })
+      try {
+        expect(await (await deliver()).json()).toEqual({ received: true })
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(handler).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves the next delivery alone when ending a lease fails after it took effect', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const store = memoryEventStore()
+      const { abandon } = store
+      let second: Promise<Response> | undefined
+      vi.spyOn(store, 'abandon').mockImplementationOnce(async (eventId) => {
+        await abandon(eventId)
+        second = deliver()
+        await second
+        throw new Error('Network connection lost.')
+      })
+      const handler = failOnce()
+      const deliver = appWith(store, handler)
+
+      expect((await deliver()).status).toBe(500)
+      expect(await (await second)?.json()).toEqual({ received: true })
+      expect(await (await deliver()).json()).toEqual({ received: true, duplicate: true })
+      expect(store.abandon).toHaveBeenCalledTimes(1)
+      expect(handler).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves the next delivery alone when the handler fails after its lease expired', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const store = memoryEventStore()
+        const handler = failOnce()
+        const abandon = vi.spyOn(store, 'abandon')
+        const deliver = appWith(store, () => {
+          // The first run outlives its lease, and another delivery takes over.
+          if (handler.mock.calls.length === 0) {
+            vi.advanceTimersByTime(600_000)
+            void store.start('evt_1', 600)
+          }
+          handler()
+        })
+
+        expect((await deliver()).status).toBe(500)
+        expect(abandon).not.toHaveBeenCalled()
+        expect((await deliver()).status).toBe(409)
+        expect(handler).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('ends the lease when the handler fails just before it expires', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const handler = failOnce()
+        const deliver = appWith(memoryEventStore(), () => {
+          if (handler.mock.calls.length === 0) vi.advanceTimersByTime(599_000)
+          handler()
+        })
+
+        expect((await deliver()).status).toBe(500)
+        expect(await (await deliver()).json()).toEqual({ received: true })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each(['start', 'complete', 'abandon'])(
+      'claims events when %s is not implemented',
+      async (missing) => {
+        const { claim: take, release, ...leases } = memoryEventStore()
+        const claim = vi.fn(take)
+        const store = { claim, release, ...leases, [missing]: undefined }
+        const handler = vi.fn()
+        const deliver = appWith(store as StripeEventLeaseStore, handler)
+
+        expect(await (await deliver()).json()).toEqual({ received: true })
+        expect(await (await deliver()).json()).toEqual({ received: true, duplicate: true })
+        expect(claim).toHaveBeenCalledTimes(2)
+        expect(handler).toHaveBeenCalledTimes(1)
+      },
+    )
+
+    it('tries again to record a processed event', async () => {
+      const store = memoryEventStore()
+      const { complete } = store
+      vi.spyOn(store, 'complete')
+        .mockRejectedValueOnce(new Error('Network connection lost.'))
+        .mockRejectedValueOnce(new Error('Network connection lost.'))
+        .mockImplementation(complete)
+      const handler = vi.fn()
+      const deliver = appWith(store, handler)
+
+      expect(await (await deliver()).json()).toEqual({ received: true })
+      expect(await (await deliver()).json()).toEqual({ received: true, duplicate: true })
+      expect(handler).toHaveBeenCalledTimes(1)
+    })
+
+    it('acknowledges a processed event, and logs its id, when it cannot be recorded', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const store = memoryEventStore()
+      const complete = vi.spyOn(store, 'complete').mockRejectedValue(new Error('store down'))
+
+      const res = await appWith(store, () => {})()
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ received: true })
+      expect(complete).toHaveBeenCalledTimes(3)
+      expect(log).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('could not record evt_1 '),
+        new Error('store down'),
+      )
+    })
   })
 
   it('releases the claim when the handler returns a non-2xx Response', async () => {
@@ -215,8 +417,42 @@ describe('stripeWebhook', () => {
     ])
   })
 
-  it('surfaces the handler error even when releasing the claim fails', async () => {
+  it.each([
+    ['throws', 500],
+    ['returns a non-2xx Response', 503],
+  ])(
+    'runs again on the retry when the handler %s and the first releases fail',
+    async (how, status) => {
+      const store = memoryEventStore()
+      const release = vi
+        .fn(store.release)
+        .mockRejectedValueOnce(new Error('Network connection lost.'))
+        .mockImplementationOnce(() => {
+          throw new Error('Network connection lost.')
+        })
+      const handler = vi.fn((_e: unknown, _c: Context): void | Response => {})
+      handler.mockImplementationOnce((_e, c) => {
+        if (how === 'throws') throw new Error('boom')
+        return c.json({ error: 'later' }, 503)
+      })
+      const app = buildApp({
+        dedupe: { claim: store.claim, release },
+        on: { 'payment_intent.succeeded': handler },
+      })
+      app.onError((err, c) => c.text(err.message, 500))
+
+      const first = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_flaky')
+      const retry = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_flaky')
+
+      expect(first.status).toBe(status)
+      expect(await retry.json()).toEqual({ received: true })
+      expect(handler).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it('surfaces the handler error, and logs the event id, when the claim cannot be released', async () => {
     const release = vi.fn().mockRejectedValue(new Error('store down'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const app = buildApp({
       dedupe: { claim: async () => true, release },
       on: {
@@ -231,7 +467,11 @@ describe('stripeWebhook', () => {
 
     expect(res.status).toBe(500)
     expect(await res.text()).toBe('boom')
-    expect(release).toHaveBeenCalledWith('evt_rel')
+    expect(release.mock.calls).toEqual([['evt_rel'], ['evt_rel'], ['evt_rel']])
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('could not release evt_rel '),
+      new Error('store down'),
+    )
   })
 
   it('does not run the handler when the store cannot claim', async () => {
@@ -302,6 +542,7 @@ describe('stripeWebhook', () => {
     )
     app.onError((err, c) => c.text(err.message, 500))
 
+    vi.stubEnv('BILLING_WEBHOOK_SECRET', '')
     const missing = await postEvent(app, 'customer.updated', { id: 'cus_1' })
     expect(missing.status).toBe(500)
     expect(await missing.text()).toContain('"BILLING_WEBHOOK_SECRET"')
