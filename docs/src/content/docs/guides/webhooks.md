@@ -89,22 +89,59 @@ interface StripeEventStore {
 deliveries of the same event, exactly one gets `true`. The others are
 acknowledged as `duplicate` without running the handler. If the handler throws
 or returns a non-2xx response, the router calls `release` so Stripe's retry can
-claim it again.
+claim it again. A failing `release` is retried twice.
+
+With these two methods alone, a claim cannot tell "in progress" from "done":
+
+- If the process crashes mid-handler, or the store stays down while the claim is
+  released, Stripe's retries are acknowledged as duplicates and the event is not
+  processed. The router logs the event id with `console.error` when a release
+  fails. Delete the claim, then resend the event from the Stripe Dashboard.
+- A retried `release` can remove the claim of another delivery that took the
+  event in between.
+
+### Leases
+
+`StripeEventLeaseStore` closes both gaps. `d1EventStore` and `memoryEventStore`
+implement it, on the same table as before:
+
+```ts
+interface StripeEventLeaseStore extends StripeEventStore {
+  // atomic: exactly one concurrent caller gets 'started'
+  start(eventId: string, leaseSeconds: number): Promise<'started' | 'processing' | 'done'>
+  complete(eventId: string, ttlSeconds: number): Promise<void>
+  abandon(eventId: string): Promise<void>
+}
+```
+
+| `start` returns | Meaning                              | Response                            |
+| --------------- | ------------------------------------ | ----------------------------------- |
+| `'started'`     | This delivery runs the handler       | The handler's                       |
+| `'processing'`  | Another delivery is running it       | `409`, so Stripe retries later      |
+| `'done'`        | The event was processed successfully | `200 { received, duplicate: true }` |
+
+The router calls `complete` after the handler succeeds and `abandon` after it
+fails. It never retries `abandon`, and skips it once the lease has expired,
+because the lease may then belong to the next delivery. A lease that expires
+while `abandon` is on its way to the store is not covered. If neither reaches the store, the lease expires after
+`dedupeLeaseSeconds` (default 600) and the next retry runs the handler.
+
+Set `dedupeLeaseSeconds` above your slowest handler: once a lease expires, a
+retry can run the handler while the first delivery is still working.
 
 :::caution
 Workers KV is eventually consistent and has no conditional write, so it cannot
-implement `claim` — two locations can both see "not claimed". Use a store with
-atomic writes (D1, a Durable Object, Postgres, DynamoDB conditional writes,
-Redis `SET NX`). If a process crashes mid-handler the claim stays until
-`dedupeTtlSeconds` expires; keep handlers idempotent as a second line of
-defense.
+implement `claim` or `start` — two locations can both see "not claimed". Use a
+store with atomic writes (D1, a Durable Object, Postgres, DynamoDB conditional
+writes, Redis `SET NX`). Keep handlers idempotent as a second line of defense: a
+crash after the handler's side effects still leads to a second run.
 :::
 
-| Store                        | Use for                                                                          |
-| ---------------------------- | -------------------------------------------------------------------------------- |
-| `d1EventStore(db, options?)` | Cloudflare D1 (production on Workers)                                            |
-| `memoryEventStore()`         | Dev, tests, single-process Node                                                  |
-| Your own                     | Durable Objects, DynamoDB, Postgres, Redis… implement the two methods atomically |
+| Store                        | Use for                                                                            |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| `d1EventStore(db, options?)` | Cloudflare D1 (production on Workers)                                              |
+| `memoryEventStore()`         | Dev, tests, single-process Node                                                    |
+| Your own                     | Durable Objects, DynamoDB, Postgres, Redis… implement the methods above atomically |
 
 On Workers, env bindings only exist at request time — pass a factory:
 
@@ -122,9 +159,9 @@ window.
 
 ### D1
 
-`d1EventStore` claims an event with one upsert statement, which SQLite runs
-atomically: it inserts the id, or takes over a row whose claim has expired,
-and leaves a live claim untouched. Create its table once, for example in a D1
+`d1EventStore` starts an event with one upsert statement, which SQLite runs
+atomically: it inserts a lease row (`<id>:processing`), or takes over one that
+has expired, and leaves a live lease or a processed event untouched. Create its table once, for example in a D1
 migration:
 
 ```sql
@@ -140,15 +177,16 @@ Options:
   columns. It must be a plain SQL identifier; anything else throws.
 - `keyPrefix` (default `stripe:evt:`) is prepended to each stored event id.
 
-Expired rows are replaced when the same event id is claimed again but are
-never deleted. To keep the table small, prune it on a schedule (a Cron
+Each processed event leaves two rows: its record and its expired lease. Expired
+rows are replaced when the same event id arrives again but are never deleted. To keep the table small, prune it on a schedule (a Cron
 Trigger, for example) with
 `DELETE FROM stripe_events WHERE expires_at <= unixepoch()`.
 
 ### Custom store examples
 
-The interface is deliberately minimal — two async methods — so any storage
-with an atomic conditional write works.
+`StripeEventStore` is deliberately minimal — two async methods — so any storage
+with an atomic conditional write works. Add the three lease methods to recover
+events after a crash or an outage.
 
 **DynamoDB** (conditional put is atomic; TTL attribute handles cleanup):
 
