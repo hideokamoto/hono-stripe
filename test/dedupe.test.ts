@@ -177,7 +177,7 @@ describe.each([
 
   it('takes over an expired lease', async () => {
     const store = createStore()
-    await store.start('evt_1', 0)
+    await store.start('evt_1', -1)
     expect(await store.start('evt_1', TTL)).toBe('started')
     expect(await store.start('evt_1', TTL)).toBe('processing')
   })
@@ -197,6 +197,16 @@ describe.each([
 })
 
 describe('leases in D1', () => {
+  it('holds a lease for at least leaseSeconds, although D1 counts whole seconds', async () => {
+    const { sqlite, d1 } = sqliteD1()
+    const startedAt = Date.now()
+    await d1EventStore(d1).start('evt_1', 10)
+
+    const row = sqlite.prepare('SELECT expires_at FROM stripe_events').get()
+    expect(Number(row?.expires_at) * 1000).toBeGreaterThanOrEqual(startedAt + 10_000)
+    expect(Number(row?.expires_at) * 1000).toBeLessThanOrEqual(Date.now() + 11_000)
+  })
+
   it('keeps the record for ttlSeconds and leaves the lease row to be pruned', async () => {
     const { sqlite, d1 } = sqliteD1()
     const store = d1EventStore(d1)
@@ -207,8 +217,8 @@ describe('leases in D1', () => {
 
     await store.start('evt_1', 30)
     expect(rows()).toMatchObject([{ id: 'stripe:evt:evt_1:processing' }])
-    expect(rows()[0]?.remaining).toBeGreaterThanOrEqual(28)
-    expect(rows()[0]?.remaining).toBeLessThanOrEqual(30)
+    expect(rows()[0]?.remaining).toBeGreaterThanOrEqual(29)
+    expect(rows()[0]?.remaining).toBeLessThanOrEqual(31)
 
     await store.complete('evt_1', TTL)
     sqlite.exec('DELETE FROM stripe_events WHERE expires_at <= unixepoch()')

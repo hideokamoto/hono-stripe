@@ -156,13 +156,15 @@ const asLeases = (
   ttlSeconds: number,
   leaseSeconds: number,
 ): Leases => {
-  if ('start' in store && 'complete' in store && 'abandon' in store) {
+  // A custom store may declare these methods and leave some undefined.
+  const leases = store as StripeEventLeaseStore
+  if (leases.start && leases.complete && leases.abandon) {
     const leaseEnd = Date.now() + leaseSeconds * 1000
     return {
-      start: (eventId) => store.start(eventId, leaseSeconds),
-      complete: (eventId) => store.complete(eventId, ttlSeconds),
+      start: (eventId) => leases.start(eventId, leaseSeconds),
+      complete: (eventId) => leases.complete(eventId, ttlSeconds),
       abandon: async (eventId) => {
-        if (Date.now() < leaseEnd) await store.abandon(eventId)
+        if (Date.now() < leaseEnd) await leases.abandon(eventId)
       },
     }
   }

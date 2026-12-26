@@ -324,6 +324,22 @@ describe('stripeWebhook', () => {
       }
     })
 
+    it.each(['start', 'complete', 'abandon'])(
+      'claims events when %s is not implemented',
+      async (missing) => {
+        const { claim: take, release, ...leases } = memoryEventStore()
+        const claim = vi.fn(take)
+        const store = { claim, release, ...leases, [missing]: undefined }
+        const handler = vi.fn()
+        const deliver = appWith(store as StripeEventLeaseStore, handler)
+
+        expect(await (await deliver()).json()).toEqual({ received: true })
+        expect(await (await deliver()).json()).toEqual({ received: true, duplicate: true })
+        expect(claim).toHaveBeenCalledTimes(2)
+        expect(handler).toHaveBeenCalledTimes(1)
+      },
+    )
+
     it('tries again to record a processed event', async () => {
       const store = memoryEventStore()
       const { complete } = store

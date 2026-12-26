@@ -158,7 +158,9 @@ handlers, `secret` and `dedupe`. TypeScript does not infer it from
   Stripe retries — and since the dedupe claim is released when a handler fails,
   retries are processed normally.
 - A delivery that arrives while another one is still running the handler gets a
-  `409`, so Stripe retries it in case the first one fails.
+  `409`, so Stripe retries it in case the first one fails. A custom store with
+  only `claim` and `release` answers `200 { received: true, duplicate: true }`
+  instead.
 - `verifyStripeSignature(c, { secret })` remains available from
   `hono-stripe/webhook` as the bare primitive if you want a `switch` instead
   of a router.

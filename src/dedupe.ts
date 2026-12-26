@@ -214,7 +214,9 @@ export const d1EventStore = (
       await run(deleteSql, doneId(eventId))
     },
     start: async (eventId, leaseSeconds) => {
-      if (await run(takeSql, leaseId(eventId), leaseSeconds, doneId(eventId))) return 'started'
+      // unixepoch() drops the fraction of the current second. One more second keeps
+      // the lease from ending before `leaseSeconds` have passed.
+      if (await run(takeSql, leaseId(eventId), leaseSeconds + 1, doneId(eventId))) return 'started'
       return (await run(isDoneSql, doneId(eventId))) ? 'done' : 'processing'
     },
     complete: async (eventId, ttlSeconds) => {
