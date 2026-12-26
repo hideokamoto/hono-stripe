@@ -75,6 +75,13 @@ describe('runtime', () => {
     expect(shouldUseFetchHttpClient()).toBe(false)
   })
 
+  it('detects Workers and uses the fetch http client there', () => {
+    asWorkers()
+    expect(isNodeRuntime()).toBe(false)
+    expect(isWorkersRuntime()).toBe(true)
+    expect(shouldUseFetchHttpClient()).toBe(true)
+  })
+
   it('caches one client per secret key', () => {
     const a = getStripeClient(KEY, {})
     const b = getStripeClient(KEY, {})

@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
 import { stripeBilling } from '../src/billing'
 import {
@@ -336,9 +337,9 @@ describe('billing middleware', () => {
     const setup = (subs: { id: string; customer: string; status: string }[]) => {
       const store = memoryBillingStore()
       const full = subs.map((s) => ({ ...s, metadata: {}, items: { data: [] } }))
-      const list = vi.fn(async (p: { customer: string }) => ({
-        data: full.filter((s) => s.customer === p.customer),
-      }))
+      const list = vi.fn(async function* (p: { customer: string }) {
+        yield* full.filter((s) => s.customer === p.customer)
+      })
       const retrieve = vi.fn(async (id: string) => full.find((s) => s.id === id))
       const c = {
         get: (k: string) => (k === 'stripe' ? { subscriptions: { list, retrieve } } : undefined),
@@ -372,6 +373,39 @@ describe('billing middleware', () => {
       expect(await billing.syncFromStripe(c)).toEqual({ synced: 2 })
       expect((await store.getSubscription('sub_1'))?.status).toBe('canceled')
       expect((await store.getSubscription('sub_2'))?.userId).toBe('u1')
+    })
+
+    it('follows every page of the subscription list', async () => {
+      const store = memoryBillingStore()
+      await store.upsertSubscription(row())
+      const subs = Array.from({ length: 101 }, (_, i) => ({
+        id: `sub_${i + 1}`,
+        object: 'subscription',
+        customer: 'cus_1',
+        status: 'active',
+        metadata: {},
+        items: { data: [] },
+      }))
+      // The real SDK over a fake transport, so its own pagination runs.
+      const stripe = new Stripe('sk_test_123', {
+        httpClient: Stripe.createFetchHttpClient(async (input) => {
+          const url = new URL(String(input))
+          const id = url.pathname.split('/')[3]
+          if (id) return Response.json(subs.find((s) => s.id === id))
+          const after = url.searchParams.get('starting_after')
+          const from = after ? subs.findIndex((s) => s.id === after) + 1 : 0
+          return Response.json({
+            object: 'list',
+            url: '/v1/subscriptions',
+            data: subs.slice(from, from + 100),
+            has_more: from + 100 < subs.length,
+          })
+        }),
+      })
+      const c = { get: (k: string) => (k === 'stripe' ? stripe : undefined) } as never
+      const billing = stripeBilling({ store, user: () => 'u1' })
+      expect(await billing.syncFromStripe(c)).toEqual({ synced: 101 })
+      expect(await store.getSubscription('sub_101')).not.toBeNull()
     })
 
     it('does not call Stripe for a user with no linked customer', async () => {

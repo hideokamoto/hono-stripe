@@ -199,12 +199,24 @@ export const sqlBillingStore = (
          WHERE stripe_customer_id = ${ph(2)}`,
         [userId, now, stripeCustomerId],
       )
-      await execute(
-        `UPDATE ${subscriptionsTable}
-         SET user_id = ${ph(0)}, updated_at = ${ph(1)}, revision = revision + 1
-         WHERE stripe_customer_id = ${ph(2)} AND user_id <> ${ph(3)}`,
-        [userId, now, stripeCustomerId, userId],
-      )
+      // Cascade the owner stored now, not the argument: a concurrent relink
+      // may have replaced it, and an unknown customer must change nothing.
+      // Repeat until a pass finds nothing left to change, so a pass that ran
+      // on an outdated snapshot is corrected by the next one.
+      while (
+        (
+          await execute(
+            `UPDATE ${subscriptionsTable}
+             SET user_id = c.user_id, updated_at = ${ph(0)}, revision = revision + 1
+             FROM ${customersTable} c
+             WHERE c.stripe_customer_id = ${ph(1)}
+             AND ${subscriptionsTable}.stripe_customer_id = c.stripe_customer_id
+             AND ${subscriptionsTable}.user_id <> c.user_id
+             RETURNING id`,
+            [now, stripeCustomerId],
+          )
+        ).length
+      );
     },
   }
 }

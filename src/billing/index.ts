@@ -86,9 +86,7 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
 
   const userIdOf = async (c: Context): Promise<string | null> => {
     if (!options.user) {
-      throw new Error(
-        'hono-stripe/billing: no `user` resolver configured — required for entitlement APIs.',
-      )
+      throw new Error('hono-stripe/billing: no `user` resolver configured.')
     }
     try {
       return (await options.user(c)) || null
@@ -166,12 +164,12 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
       const syncOptions = { store, userIdKey, warn: options.warn }
       let synced = 0
       for (const customerId of customerIds) {
-        const list = await stripe.subscriptions.list({
+        // Iterating the list itself (not `.data`) fetches every page.
+        for await (const sub of stripe.subscriptions.list({
           customer: customerId,
           status: 'all',
           limit: 100,
-        })
-        for (const sub of list.data) {
+        })) {
           // lastEventCreated 0 on a new row: a reconcile must not swallow
           // delayed webhook events. An existing row keeps its value.
           const written = await syncSubscriptionFromApi(syncOptions, stripe, sub.id, 0, {

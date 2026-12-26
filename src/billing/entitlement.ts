@@ -27,14 +27,14 @@ const statusPriority = (status: string): number => STATUS_PRIORITY[status] ?? 8
 export const pickBestSubscription = (
   subs: BillingSubscriptionRow[],
 ): BillingSubscriptionRow | null => {
-  if (subs.length === 0) return null
-  const sorted = [...subs].sort(
-    (a, b) =>
-      statusPriority(a.status) - statusPriority(b.status) ||
-      b.lastEventCreated - a.lastEventCreated ||
-      a.id.localeCompare(b.id),
+  return (
+    [...subs].sort(
+      (a, b) =>
+        statusPriority(a.status) - statusPriority(b.status) ||
+        b.lastEventCreated - a.lastEventCreated ||
+        a.id.localeCompare(b.id),
+    )[0] ?? null
   )
-  return sorted[0] ?? null
 }
 
 export const matchPlan = (priceIds: string[], plans: PlansConfig): string | null => {
