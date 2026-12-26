@@ -121,13 +121,13 @@ const resolveUserIdForSubscription = async (
 ): Promise<string | null> => {
   const customerId = idOf(sub.customer)
   const linked = customerId ? await opts.store.getCustomerByStripeId(customerId) : null
-  const known =
+  return (
     linked?.userId ||
     resolveUserId(opts, sub) ||
     (await opts.store.getSubscription(sub.id))?.userId ||
-    fallbackUserId
-  if (known) return known
-  return customerId ? resolveUserIdViaApi(opts, stripe, customerId) : null
+    fallbackUserId ||
+    (customerId ? resolveUserIdViaApi(opts, stripe, customerId) : null)
+  )
 }
 
 export const report = (opts: Pick<BillingSyncOptions, 'warn'>, message: string): void =>
@@ -174,7 +174,13 @@ export const syncSubscriptionFromApi = async (
       mapSubscription(sub, userId, lastEventCreated),
       { ifRevision },
     )
-    if (result === 'written' || result === 'stale') return true
+    if (result === 'stale') return true
+    if (result === 'written') {
+      // A relink between resolving the owner and this write had no row to
+      // cascade to. One that happens after this read finds the row.
+      const linked = await opts.store.getCustomerByStripeId(idOf(sub.customer) ?? '')
+      if (!linked?.userId || linked.userId === userId) return true
+    }
     compareAndSet = true
   }
   throw new Error(`hono-stripe/billing: ${subscriptionId} kept changing during sync.`)
@@ -252,10 +258,10 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
         // subscription rows that arrived before this checkout, and finishes
         // a cascade that a previous delivery left half done.
         await store.relinkCustomer(customerId, userId)
-      } else if (customerId && !userId) {
+      } else if (customerId) {
         report(
           opts,
-          `checkout.session.completed ${session.id} has no resolvable userId — customer ${customerId} left unlinked.`,
+          `${session.id} has no resolvable userId — customer ${customerId} left unlinked.`,
         )
       }
 

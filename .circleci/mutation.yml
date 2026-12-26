@@ -1,0 +1,83 @@
+# Mutation testing: breaks the code on purpose and checks that the unit tests notice
+# (CONTRIBUTING.md, "Mutation testing").
+#
+# Read by its own CircleCI pipeline, `mutation`; that pipeline and its triggers are defined
+# outside this repository, like the ones of .circleci/config.yml.
+#   - branches other than main: mutator checks the functions the branch changed. Report only.
+#   - main (weekly schedule): Stryker checks the files listed in stryker.config.json and fails
+#     when the score drops below `thresholds.break`.
+#
+# Neither job uses a context or a secret. The image and the pnpm setup follow .circleci/config.yml.
+version: 2.1
+
+executors:
+  node:
+    docker:
+      # Same image/digest as .circleci/config.yml. mutator needs Node.js 24 or later.
+      # Update tag and digest together: https://hub.docker.com/r/cimg/node/tags
+      - image: cimg/node:26.15.1@sha256:2c82624604da9cc0fc67ab744e913c72c15a7bd65ad2f1add6fa41ae272781da
+    resource_class: medium
+
+commands:
+  install:
+    description: Install dependencies with the pnpm version from package.json `packageManager`.
+    steps:
+      - restore_cache:
+          name: Restore dependency cache
+          keys:
+            - v1-hono-stripe-ci-{{ checksum "pnpm-lock.yaml" }}
+      - run:
+          name: Install dependencies
+          command: pnpm install --frozen-lockfile
+      - save_cache:
+          name: Save dependency cache
+          key: v1-hono-stripe-ci-{{ checksum "pnpm-lock.yaml" }}
+          paths:
+            - node_modules
+            - ~/.local/share/pnpm/store
+
+jobs:
+  mutation-diff:
+    executor: node
+    steps:
+      - checkout
+      - run:
+          name: Stop here when there is nothing to mutate
+          command: |
+            state="$(bash scripts/ci-mutation-diff.sh --check)"
+            echo "Mutation targets and setup: ${state}"
+            if [ "${state}" = "unchanged" ]; then
+              circleci-agent step halt
+            fi
+      - install
+      - run:
+          name: Mutate the changed functions
+          command: bash scripts/ci-mutation-diff.sh
+      - store_artifacts:
+          path: .mutator/report
+          destination: mutation-report
+
+  mutation-critical:
+    executor: node
+    steps:
+      - checkout
+      - install
+      - run:
+          name: Mutate the published source files
+          command: pnpm run test:mutation:critical
+      - store_artifacts:
+          path: reports/mutation
+          destination: mutation-report
+
+workflows:
+  pull-request:
+    when:
+      not:
+        equal: [main, << pipeline.git.branch >>]
+    jobs:
+      - mutation-diff
+  weekly:
+    when:
+      equal: [main, << pipeline.git.branch >>]
+    jobs:
+      - mutation-critical

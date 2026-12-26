@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import { describe, expect, it } from 'vitest'
-import { type D1DatabaseLike, d1EventStore } from '../src/dedupe'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type D1DatabaseLike, d1EventStore, memoryEventStore } from '../src/dedupe'
 
 const SCHEMA = 'CREATE TABLE stripe_events (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)'
 const TTL = 60
@@ -22,6 +22,64 @@ const sqliteD1 = (schema = SCHEMA) => {
   }
   return { sqlite, d1 }
 }
+
+describe('memoryEventStore', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('holds a claim for ttlSeconds, then lets one new claim take over', async () => {
+    const store = memoryEventStore()
+    expect(await store.claim('evt_1', TTL)).toBe(true)
+
+    vi.advanceTimersByTime(TTL * 1000 - 1)
+    expect(await store.claim('evt_1', TTL)).toBe(false)
+
+    vi.advanceTimersByTime(1)
+    expect(await store.claim('evt_1', TTL)).toBe(true)
+    expect(await store.claim('evt_1', TTL)).toBe(false)
+  })
+
+  it('evicts only the oldest id once maxEntries is exceeded', async () => {
+    const store = memoryEventStore({ maxEntries: 2 })
+    await store.claim('evt_1', TTL)
+    await store.claim('evt_2', TTL)
+    expect(await store.claim('evt_1', TTL)).toBe(false)
+
+    await store.claim('evt_3', TTL)
+
+    expect(await store.claim('evt_2', TTL)).toBe(false)
+    expect(await store.claim('evt_3', TTL)).toBe(false)
+    expect(await store.claim('evt_1', TTL)).toBe(true)
+  })
+
+  it('counts an id claimed again after expiry as the newest', async () => {
+    const store = memoryEventStore({ maxEntries: 2 })
+    await store.claim('evt_1', 1)
+    await store.claim('evt_2', TTL)
+    vi.advanceTimersByTime(1000)
+    await store.claim('evt_1', TTL)
+
+    await store.claim('evt_3', TTL)
+
+    expect(await store.claim('evt_1', TTL)).toBe(false)
+    expect(await store.claim('evt_2', TTL)).toBe(true)
+  })
+
+  it('keeps 1000 ids by default', async () => {
+    const store = memoryEventStore()
+    for (let i = 1; i <= 1000; i++) await store.claim(`evt_${i}`, TTL)
+    expect(await store.claim('evt_1', TTL)).toBe(false)
+
+    await store.claim('evt_1001', TTL)
+
+    expect(await store.claim('evt_2', TTL)).toBe(false)
+    expect(await store.claim('evt_1', TTL)).toBe(true)
+  })
+})
 
 describe('d1EventStore', () => {
   it('lets only the first claim of an event id win', async () => {
@@ -58,10 +116,35 @@ describe('d1EventStore', () => {
     expect(sqlite.prepare('SELECT id FROM webhook_claims').all()).toEqual([{ id: 'acct_1:evt_1' }])
   })
 
+  it('stores ids as stripe:evt:<id> by default, expiring ttlSeconds from now', async () => {
+    const { sqlite, d1 } = sqliteD1()
+    await d1EventStore(d1).claim('evt_1', TTL)
+    const row = sqlite
+      .prepare('SELECT id, expires_at - unixepoch() AS remaining FROM stripe_events')
+      .get() as { id: string; remaining: number }
+    expect(row.id).toBe('stripe:evt:evt_1')
+    // The clock can tick between the two statements.
+    expect(row.remaining).toBeLessThanOrEqual(TTL)
+    expect(row.remaining).toBeGreaterThanOrEqual(TTL - 2)
+  })
+
+  it('surfaces database errors from claim and release', async () => {
+    const { sqlite, d1 } = sqliteD1()
+    const store = d1EventStore(d1)
+    sqlite.exec('DROP TABLE stripe_events')
+    await expect(store.claim('evt_1', TTL)).rejects.toThrow(/no such table/)
+    await expect(store.release('evt_1')).rejects.toThrow(/no such table/)
+  })
+
   it('rejects a table name that is not a plain identifier', () => {
     const { d1 } = sqliteD1()
     expect(() => d1EventStore(d1, { table: 'stripe_events; DROP TABLE users' })).toThrow(
       /invalid d1EventStore table name/,
     )
+  })
+
+  it.each(['users; stripe_events', '1events', ''])('rejects the table name "%s"', (table) => {
+    const { d1 } = sqliteD1()
+    expect(() => d1EventStore(d1, { table })).toThrow(/invalid d1EventStore table name/)
   })
 })
