@@ -205,6 +205,10 @@ Verification is local HMAC — no Stripe API call. When `c.var.stripe` is unset,
 (`apiKeyVar` overrides the name), so neither needs the middleware. `apiVersion`
 and `config` are passed to that client as in `stripeMiddleware`.
 
+`stripeWebhook` also stores that client in `c.var.stripe`, so handlers that call
+the Stripe API (such as `billing.handlers`) work without the middleware. They
+need a real API key: a placeholder is enough only for verification.
+
 ## Raw request body
 
 Verification reads the body with `c.req.text()` and checks the signature

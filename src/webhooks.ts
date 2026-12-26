@@ -195,6 +195,8 @@ export const stripeWebhook = <E extends Env = DefaultEnv>(
   return async (c) => {
     const secret = await resolveWebhookSecret(c, options)
     const stripe = resolveStripeClient(c, options)
+    // Handlers such as `billing.handlers` read the client from the context.
+    ;(c as Context).set('stripe', stripe)
     const event = await constructVerifiedEvent(stripe, c, {
       secret,
       signatureHeader: options.signatureHeader,

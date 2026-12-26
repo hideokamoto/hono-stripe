@@ -1,5 +1,5 @@
 import { type Context, Hono } from 'hono'
-import type Stripe from 'stripe'
+import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { memoryEventStore } from '../src/dedupe'
 import { __resetCaches } from '../src/runtime'
@@ -168,6 +168,19 @@ describe('stripeWebhook', () => {
     expect(handler).toHaveBeenCalledTimes(1)
     expect(bodies).toContainEqual({ received: true })
     expect(bodies).toContainEqual({ received: true, duplicate: true })
+  })
+
+  it('gives handlers a Stripe client without stripeMiddleware', async () => {
+    const handler = vi.fn((_e: unknown, c: Context) => {
+      expect(c.get('stripe')).toBeInstanceOf(Stripe)
+    })
+    const res = await postEvent(
+      buildApp({ on: { 'payment_intent.succeeded': handler } }),
+      'payment_intent.succeeded',
+      { id: 'pi_1' },
+    )
+    expect(res.status).toBe(200)
+    expect(handler).toHaveBeenCalledOnce()
   })
 
   it('releases the claim when the handler returns a non-2xx Response', async () => {

@@ -79,6 +79,12 @@ const describeBillingStoreContract = (name: string, makeStore: () => BillingStor
       expect(await store.getSubscription('sub_missing')).toBeNull()
     })
 
+    it('a numeric ifRevision never creates a row', async () => {
+      const store = makeStore()
+      expect(await store.upsertSubscription(row(), { ifRevision: 1 })).toBe('conflict')
+      expect(await store.getSubscription('sub_1')).toBeNull()
+    })
+
     it('relinkCustomer invalidates a revision read before the owner changed', async () => {
       const store = makeStore()
       await store.upsertCustomer(customer)
