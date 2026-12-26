@@ -131,6 +131,11 @@ export const sqlBillingStore = (
       )
       .concat(`revision = ${subscriptionsTable}.revision + 1`)
       .join(', ')
+    // A numeric revision expects a row; the INSERT below would create one.
+    // Rows are never deleted, so one found here still exists at the write.
+    if (ifRevision != null && !(await select(subscriptionsTable, 'id', row.id)).length) {
+      return 'conflict'
+    }
     const values = subParams(row)
     let guard = `excluded.last_event_created > ${subscriptionsTable}.last_event_created`
     if (ifRevision !== undefined) {

@@ -21,9 +21,7 @@ const expand: { expand: string[] } = { expand: ['items.data.price'] }
 export const getStripeFromContext = (c: Context): Stripe => {
   const stripe = c.get('stripe') as Stripe | undefined
   if (!stripe) {
-    throw new Error(
-      'hono-stripe/billing: no Stripe client on context. Register stripeMiddleware() first.',
-    )
+    throw new Error('hono-stripe/billing: register stripeMiddleware() first.')
   }
   return stripe
 }
@@ -123,8 +121,8 @@ const resolveUserIdForSubscription = async (
   const linked = customerId ? await opts.store.getCustomerByStripeId(customerId) : null
   return (
     linked?.userId ||
-    resolveUserId(opts, sub) ||
     (await opts.store.getSubscription(sub.id))?.userId ||
+    resolveUserId(opts, sub) ||
     fallbackUserId ||
     (customerId ? resolveUserIdViaApi(opts, stripe, customerId) : null)
   )
@@ -165,9 +163,15 @@ export const syncSubscriptionFromApi = async (
       ? ((await opts.store.getSubscription(subscriptionId))?.revision ?? null)
       : undefined
     const sub = await stripe.subscriptions.retrieve(subscriptionId, expand)
+    // The embedded item list is one page.
+    if (sub.items?.has_more) {
+      sub.items.data = await stripe.subscriptionItems
+        .list({ subscription: sub.id, limit: 100 })
+        .autoPagingToArray({ limit: 10000 })
+    }
     const userId = await resolveUserIdForSubscription(opts, stripe, sub, fallbackUserId)
     if (!userId) {
-      report(opts, `skipping ${subscriptionId} — no resolvable userId.`)
+      report(opts, `${subscriptionId} skipped: no resolvable userId.`)
       return false
     }
     const result = await opts.store.upsertSubscription(
@@ -189,7 +193,8 @@ export const syncSubscriptionFromApi = async (
 /**
  * Webhook handlers mirroring subscription state. Spread into
  * `stripeWebhook({ on: ... })` or compose with `mergeWebhookHandlers`.
- * Requires `stripeMiddleware` upstream (handlers use `c.var.stripe`).
+ * The handlers use `c.var.stripe`, which `stripeMiddleware` or
+ * `stripeWebhook` sets.
  */
 export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHandlers => {
   const resolved = (c: Context): ResolvedBillingSyncOptions => ({
@@ -259,10 +264,7 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
         // a cascade that a previous delivery left half done.
         await store.relinkCustomer(customerId, userId)
       } else if (customerId) {
-        report(
-          opts,
-          `${session.id} has no resolvable userId — customer ${customerId} left unlinked.`,
-        )
+        report(opts, `${customerId} left unlinked: no resolvable userId.`)
       }
 
       if (subscriptionId) {

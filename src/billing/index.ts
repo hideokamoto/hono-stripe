@@ -86,12 +86,12 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
 
   const userIdOf = async (c: Context): Promise<string | null> => {
     if (!options.user) {
-      throw new Error('hono-stripe/billing: no `user` resolver configured.')
+      throw new Error('hono-stripe/billing: no `user` option.')
     }
     try {
       return (await options.user(c)) || null
     } catch (err) {
-      report(options, `user resolver threw — treating request as unauthenticated. ${err}`)
+      report(options, `user resolver threw, treated as unauthenticated: ${err}`)
       return null
     }
   }
@@ -100,7 +100,7 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
     const userId = await userIdOf(c)
     if (userId === null) {
       throw new HTTPException(401, {
-        message: 'hono-stripe/billing: unauthenticated — no user id resolvable.',
+        message: 'hono-stripe/billing: unauthenticated.',
       })
     }
     return userId
@@ -111,13 +111,18 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
 
   // Reuse the state billing.middleware() or an earlier gate computed for this
   // request, unless it was computed for other statuses. Compared by reference:
-  // a different array only costs a second read.
+  // a different array only costs a second read. Kept per factory, not read
+  // from `c.var.billing`: another instance may have set that for another user.
+  const states = new WeakMap<Context, BillingState>()
   const cachedOrGetState = async (
     c: Context,
     allowedStatuses: readonly string[] = DEFAULT_ENTITLED_STATUSES,
   ): Promise<BillingState> => {
-    const cached = c.get('billing') as BillingState | undefined
-    return cached?.allowedStatuses === allowedStatuses ? cached : getState(c, { allowedStatuses })
+    const cached = states.get(c)
+    if (cached?.allowedStatuses === allowedStatuses) return cached
+    const state = await getState(c, { allowedStatuses })
+    states.set(c, state)
+    return state
   }
 
   const billing: StripeBilling = {

@@ -5,19 +5,20 @@ export type PlansConfig = Record<string, string | string[]>
 
 export const DEFAULT_ENTITLED_STATUSES = ['active', 'trialing'] as const
 
-/** Lower number wins when a user holds multiple subscriptions. */
-const STATUS_PRIORITY: Record<string, number> = {
-  active: 0,
-  trialing: 1,
-  past_due: 2,
-  unpaid: 3,
-  paused: 4,
-  incomplete: 5,
-  incomplete_expired: 6,
-  canceled: 7,
-}
+/** The earliest wins when a user holds multiple subscriptions. */
+const STATUS_PRIORITY = [
+  'active',
+  'trialing',
+  'past_due',
+  'unpaid',
+  'paused',
+  'incomplete',
+  'incomplete_expired',
+  'canceled',
+]
 
-const statusPriority = (status: string): number => STATUS_PRIORITY[status] ?? 8
+/** An unknown status ranks last (`-1 >>> 0` is the largest uint32). */
+const statusPriority = (status: string): number => STATUS_PRIORITY.indexOf(status) >>> 0
 
 /**
  * Deterministic "best" subscription pick (Alloy: TwoEntitledSubs — the rule
@@ -37,14 +38,11 @@ export const pickBestSubscription = (
   )
 }
 
-export const matchPlan = (priceIds: string[], plans: PlansConfig): string | null => {
-  const set = new Set(priceIds)
-  for (const [plan, prices] of Object.entries(plans)) {
-    const list = Array.isArray(prices) ? prices : [prices]
-    if (list.some((p) => set.has(p))) return plan
-  }
-  return null
-}
+const coversPlan = (priceIds: string[], prices: string | string[]): boolean =>
+  [prices].flat().some((p) => priceIds.includes(p))
+
+export const matchPlan = (priceIds: string[], plans: PlansConfig): string | null =>
+  Object.entries(plans).find(([, prices]) => coversPlan(priceIds, prices))?.[0] ?? null
 
 export interface BillingState {
   userId: string
@@ -52,9 +50,10 @@ export interface BillingState {
   /** The matched plan key of the best subscription, or null. */
   plan: string | null
   /**
-   * Every plan the user is entitled to — the matched plan of EACH
-   * subscription whose status ∈ allowedStatuses. Unlike `plan` (the single
-   * best subscription), this covers users holding multiple subscriptions.
+   * Every plan the user is entitled to, in `plans` order: ALL plans matched
+   * by any subscription whose status ∈ allowedStatuses. Unlike `plan` (one
+   * match of the best subscription), this covers users holding multiple
+   * subscriptions, or one subscription with prices of several plans.
    * `requirePlan` gates on this set.
    */
   entitledPlans: string[]
@@ -109,14 +108,11 @@ export const getBillingState = async (
     store.getCustomerByUserId(userId),
   ])
   const best = pickBestSubscription(subs)
-  const entitledPlans = [
-    ...new Set(
-      subs
-        .filter((s) => allowed.has(s.status))
-        .map((s) => matchPlan(s.priceIds, plans))
-        .filter((p): p is string => p !== null),
-    ),
-  ]
+  const entitledPlans = Object.entries(plans)
+    .filter(([, prices]) =>
+      subs.some((s) => allowed.has(s.status) && coversPlan(s.priceIds, prices)),
+    )
+    .map(([plan]) => plan)
   return {
     userId,
     customerId: customer?.stripeCustomerId ?? best?.stripeCustomerId ?? null,
@@ -124,7 +120,7 @@ export const getBillingState = async (
     entitledPlans,
     allowedStatuses,
     status: best?.status ?? null,
-    entitled: best !== null && allowed.has(best.status),
+    entitled: !!best && allowed.has(best.status),
     subscription: best,
     currentPeriodEnd: best?.currentPeriodEnd ?? null,
     cancelAtPeriodEnd: best?.cancelAtPeriodEnd ?? false,
@@ -157,8 +153,7 @@ export const requirePlanMiddleware = (
     // not just the single "best" pick — a user paying for `pro` on an older
     // subscription must not be denied because a newer sub on a different
     // plan wins the pick (Alloy: GateFairness).
-    const planOk = state.entitledPlans.some((p) => required.has(p))
-    if (!planOk) {
+    if (!state.entitledPlans.some((p) => required.has(p))) {
       if (options?.onDenied) return options.onDenied(c, state)
       if (options?.redirect) return c.redirect(options.redirect)
       return c.json({ error: 'plan_required', required: requiredPlans, current: state.plan }, 403)
