@@ -121,8 +121,9 @@ interface StripeEventLeaseStore extends StripeEventStore {
 | `'done'`        | The event was processed successfully | `200 { received, duplicate: true }` |
 
 The router calls `complete` after the handler succeeds and `abandon` after it
-fails. It never retries `abandon`, and skips it once the lease has expired, so a
-delivery cannot end the lease of the next one. If neither reaches the store, the lease expires after
+fails. It never retries `abandon`, and skips it once the lease has expired,
+because the lease may then belong to the next delivery. A lease that expires
+while `abandon` is on its way to the store is not covered. If neither reaches the store, the lease expires after
 `dedupeLeaseSeconds` (default 600) and the next retry runs the handler.
 
 Set `dedupeLeaseSeconds` above your slowest handler: once a lease expires, a
