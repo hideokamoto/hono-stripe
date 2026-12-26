@@ -326,8 +326,9 @@ app.get('/', async (c) => {
 })
 ```
 
-`intent="checkout"` switches to Checkout Session mode
-(`checkout-session-client-secret`). `StripeElementsScript` (the `<script
+`intent="checkout"` switches to Checkout Session mode. It works with both
+`endpoint` and `clientSecret`; an inline module script starts the element, so a
+Content Security Policy has to allow it. `StripeElementsScript` (the `<script
 type="module">` loader) is rendered automatically; pass `src` to self-host
 instead of using the CDN.
 
