@@ -111,6 +111,19 @@ describe('stripeErrorHandler', () => {
     },
   )
 
+  it('answers a sensitive decline as a plain card_error', async () => {
+    const res = await makeApp(() => {
+      throw cardError('stolen_card', 'Raw: stolen_card')
+    }).request('/boom')
+    const { error } = await res.json()
+    expect(error).toMatchObject({
+      type: 'card_error',
+      code: 'generic_decline',
+      message: 'Your card was declined.',
+      requestId: 'req_123',
+    })
+  })
+
   it('leaves retryable unset when only err.code (card_declined) is present', async () => {
     const err = new Stripe.errors.StripeCardError({
       type: 'card_error',
@@ -138,6 +151,53 @@ describe('stripeErrorHandler', () => {
     expect((await res.json()).error.type).toBe('invalid_request')
   })
 
+  it.each([
+    [
+      'StripeInvalidRequestError',
+      400,
+      'invalid_request',
+      new Stripe.errors.StripeInvalidRequestError({
+        message: 'No such customer.',
+        code: 'resource_missing',
+        requestId: 'req_123',
+      } as never),
+    ],
+    [
+      'TemporarySessionExpiredError',
+      400,
+      'invalid_request',
+      new Stripe.errors.TemporarySessionExpiredError({
+        message: 'No such customer.',
+        code: 'resource_missing',
+        requestId: 'req_123',
+      } as never),
+    ],
+    [
+      'StripeIdempotencyError',
+      409,
+      'idempotency_error',
+      new Stripe.errors.StripeIdempotencyError({
+        message: 'No such customer.',
+        code: 'resource_missing',
+        requestId: 'req_123',
+      } as never),
+    ],
+  ])('returns the code, message and request id of %s', async (_name, status, type, err) => {
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
+    expect(res.status).toBe(status)
+    // stripe-node 23+ prefixes the message with `[req_123] `; the body must not repeat it.
+    expect(await res.json()).toEqual({
+      error: {
+        type,
+        message: 'No such customer.',
+        code: 'resource_missing',
+        requestId: 'req_123',
+      },
+    })
+  })
+
   it('maps StripeIdempotencyError → 409', async () => {
     const err = new Stripe.errors.StripeIdempotencyError({
       type: 'idempotency_error',
@@ -157,7 +217,25 @@ describe('stripeErrorHandler', () => {
       throw err
     }).request('/boom')
     expect(res.status).toBe(400)
-    expect((await res.json()).error.type).toBe('signature_verification_failed')
+    expect(await res.json()).toEqual({
+      error: {
+        type: 'signature_verification_failed',
+        message: 'Webhook signature verification failed.',
+      },
+    })
+  })
+
+  it.each([
+    ['StripeRateLimitError', new Stripe.errors.StripeRateLimitError({ message: 'raw' } as never)],
+    ['RateLimitError', new Stripe.errors.RateLimitError({ message: 'raw' } as never)],
+  ])('maps %s → 429 asking the client to retry', async (_name, err) => {
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
+    expect(res.status).toBe(429)
+    expect(await res.json()).toEqual({
+      error: { type: 'rate_limit', message: 'Stripe rate limit reached — retry the request.' },
+    })
   })
 
   it('maps StripeRateLimitError → 429', async () => {
@@ -169,6 +247,36 @@ describe('stripeErrorHandler', () => {
       throw err
     }).request('/boom')
     expect(res.status).toBe(429)
+  })
+
+  it.each([
+    [
+      'StripeConnectionError',
+      new Stripe.errors.StripeConnectionError({
+        message: 'connect ECONNREFUSED 10.0.0.1:443',
+        requestId: 'req_123',
+      } as never),
+    ],
+    [
+      'StripeAPIError',
+      new Stripe.errors.StripeAPIError({
+        message: 'connect ECONNREFUSED 10.0.0.1:443',
+        statusCode: 500,
+        requestId: 'req_123',
+      } as never),
+    ],
+  ])('tells the client that %s is safe to retry, without the raw message', async (_name, err) => {
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({
+      error: {
+        type: 'stripe_unavailable',
+        message: 'Stripe request failed upstream — safe to retry.',
+        requestId: 'req_123',
+      },
+    })
   })
 
   it('maps StripeConnectionError/StripeAPIError → 502', async () => {
@@ -194,6 +302,31 @@ describe('stripeErrorHandler', () => {
     const body = await res.json()
     expect(body.error.message).toBe('Stripe integration is misconfigured.')
     expect(JSON.stringify(body)).not.toContain('sk_live')
+  })
+
+  it.each([
+    [
+      'StripePermissionError',
+      new Stripe.errors.StripePermissionError({
+        message: "The provided key 'sk_live_SENSITIVE' does not have access to account 'acct_1'.",
+        statusCode: 403,
+      } as never),
+    ],
+    [
+      'StripeInvalidClientError (OAuth)',
+      new Stripe.errors.StripeInvalidClientError({
+        message: "No such API key: 'sk_live_SENSITIVE'",
+        statusCode: 401,
+      } as never),
+    ],
+  ])('maps %s → 500 without leaking the raw message', async (_name, err) => {
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({
+      error: { type: 'stripe_auth_error', message: 'Stripe integration is misconfigured.' },
+    })
   })
 
   it('passes HTTPException through untouched', async () => {
@@ -242,4 +375,33 @@ describe('stripeErrorHandler', () => {
     }).request('/boom')
     expect(res.status).toBe(422)
   })
+
+  it.each([400, 499])('returns the details of an unknown StripeError with status %i', async (n) => {
+    const err = new Stripe.errors.StripeError({
+      message: 'weird',
+      code: 'some_code',
+      statusCode: n,
+    } as never)
+    const res = await makeApp(() => {
+      throw err
+    }).request('/boom')
+    expect(res.status).toBe(n)
+    expect(await res.json()).toEqual({
+      error: { type: 'stripe_error', message: 'weird', code: 'some_code' },
+    })
+  })
+
+  it.each([undefined, 302, 500])(
+    'hides the details of an unknown StripeError with status %s behind a 502',
+    async (statusCode) => {
+      const err = new Stripe.errors.StripeError({ message: 'weird', statusCode } as never)
+      const res = await makeApp(() => {
+        throw err
+      }).request('/boom')
+      expect(res.status).toBe(502)
+      expect(await res.json()).toEqual({
+        error: { type: 'stripe_error', message: 'Stripe request failed.' },
+      })
+    },
+  )
 })
