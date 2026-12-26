@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS stripe_subscriptions (
   trial_end INTEGER,
   ended_at INTEGER,
   last_event_created INTEGER NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
   raw TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS stripe_subscriptions (
   trial_end BIGINT,
   ended_at BIGINT,
   last_event_created BIGINT NOT NULL,
+  revision BIGINT NOT NULL DEFAULT 1,
   raw JSONB,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL

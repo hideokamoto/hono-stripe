@@ -54,15 +54,64 @@ const describeBillingStoreContract = (name: string, makeStore: () => BillingStor
       expect((await store.getSubscriptionsByUserId('u1'))[0]?.status).toBe('trialing')
     })
 
-    it('force writes unconditionally (tie-refetch path)', async () => {
+    it('ifRevision writes only when the row is unchanged since it was read', async () => {
       const store = makeStore()
       await store.upsertSubscription(row({ lastEventCreated: 10 }))
+      const ifRevision = (await store.getSubscription('sub_1'))?.revision
+      expect(ifRevision).toBeTypeOf('number')
+      const canceled = row({ lastEventCreated: 10, status: 'canceled' })
+      expect(await store.upsertSubscription(canceled, { ifRevision })).toBe('written')
+      expect((await store.getSubscription('sub_1'))?.status).toBe('canceled')
+      // The same revision again: the row moved on, so the response is refused.
+      expect(await store.upsertSubscription(row({ lastEventCreated: 10 }), { ifRevision })).toBe(
+        'conflict',
+      )
+      expect((await store.getSubscription('sub_1'))?.status).toBe('canceled')
+    })
+
+    it('ifRevision null inserts only when no row exists', async () => {
+      const store = makeStore()
+      expect(await store.upsertSubscription(row(), { ifRevision: null })).toBe('written')
       expect(
-        await store.upsertSubscription(row({ lastEventCreated: 10, status: 'canceled' }), {
-          force: true,
-        }),
-      ).toBe('written')
-      expect((await store.getSubscriptionsByUserId('u1'))[0]?.status).toBe('canceled')
+        await store.upsertSubscription(row({ status: 'canceled' }), { ifRevision: null }),
+      ).toBe('conflict')
+      expect((await store.getSubscription('sub_1'))?.status).toBe('active')
+      expect(await store.getSubscription('sub_missing')).toBeNull()
+    })
+
+    it('relinkCustomer invalidates a revision read before the owner changed', async () => {
+      const store = makeStore()
+      await store.upsertCustomer(customer)
+      await store.upsertSubscription(row())
+      const ifRevision = (await store.getSubscription('sub_1'))?.revision
+      await store.relinkCustomer('cus_1', 'u2')
+      expect(await store.upsertSubscription(row(), { ifRevision })).toBe('conflict')
+      expect((await store.getSubscription('sub_1'))?.userId).toBe('u2')
+    })
+
+    it('upsertCustomer replaces the customer a user had before', async () => {
+      const store = makeStore()
+      await store.upsertCustomer(customer)
+      await store.upsertCustomer({ ...customer, stripeCustomerId: 'cus_new' })
+      expect((await store.getCustomerByUserId('u1'))?.stripeCustomerId).toBe('cus_new')
+      expect(await store.getCustomerByStripeId('cus_1')).toBeNull()
+    })
+
+    it('upsertCustomer keeps the owner of an already stored customer', async () => {
+      const store = makeStore()
+      await store.upsertCustomer(customer)
+      await store.upsertCustomer({ ...customer, userId: 'u2', stripeCustomerId: 'cus_2' })
+      await store.upsertCustomer({ ...customer, userId: 'u2', raw: { v: 2 } })
+      expect((await store.getCustomerByStripeId('cus_1'))?.userId).toBe('u1')
+      expect((await store.getCustomerByStripeId('cus_1'))?.raw).toEqual({ v: 2 })
+      expect((await store.getCustomerByUserId('u2'))?.stripeCustomerId).toBe('cus_2')
+    })
+
+    it('relinkCustomer with an unknown customer changes nothing', async () => {
+      const store = makeStore()
+      await store.upsertCustomer(customer)
+      await store.relinkCustomer('cus_missing', 'u1')
+      expect((await store.getCustomerByUserId('u1'))?.stripeCustomerId).toBe('cus_1')
     })
 
     it('customer upsert + lookup by both keys', async () => {
@@ -99,15 +148,14 @@ const describeBillingStoreContract = (name: string, makeStore: () => BillingStor
       expect((await store.getSubscriptionsByUserId('u1'))[0]?.stripeCustomerId).toBe('cus_2')
     })
 
-    it('force writes never regress lastEventCreated below the stored row', async () => {
+    it('ifRevision writes never regress lastEventCreated below the stored row', async () => {
       const store = makeStore()
       await store.upsertSubscription(row({ lastEventCreated: 200 }))
-      // Tie-refetch of an older event racing a newer write: data updates,
-      // but the guard timestamp must stay monotone.
+      const ifRevision = (await store.getSubscription('sub_1'))?.revision
       await store.upsertSubscription(row({ lastEventCreated: 100, status: 'canceled' }), {
-        force: true,
+        ifRevision,
       })
-      const sub = (await store.getSubscriptionsByUserId('u1'))[0]
+      const sub = await store.getSubscription('sub_1')
       expect(sub?.status).toBe('canceled')
       expect(sub?.lastEventCreated).toBe(200)
     })

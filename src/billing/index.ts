@@ -1,11 +1,11 @@
 import type { Context, MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import type Stripe from 'stripe'
 import type { StripeWebhookHandlers } from '../webhooks'
 import {
   type BillingEnv,
   type BillingState,
   type BillingVariables,
+  DEFAULT_ENTITLED_STATUSES,
   type GetStateOptions,
   getBillingState,
   type PlansConfig,
@@ -15,13 +15,14 @@ import {
 import {
   type BillingSyncOptions,
   billingSyncHandlers,
+  DEFAULT_USER_ID_KEY,
+  getStripeFromContext,
   mapSubscription,
+  report,
   syncSubscriptionFromApi,
 } from './sync'
 import type { BillingStore, BillingStoreResolver, BillingSubscriptionRow } from './types'
 import { resolveBillingStore } from './types'
-
-const DEFAULT_USER_ID_KEY = 'user_id'
 
 export interface StripeBillingOptions {
   /**
@@ -92,9 +93,7 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
     try {
       return (await options.user(c)) || null
     } catch (err) {
-      ;(options.warn ?? console.warn)(
-        `hono-stripe/billing: user resolver threw — treating request as unauthenticated. ${err}`,
-      )
+      report(options, `user resolver threw — treating request as unauthenticated. ${err}`)
       return null
     }
   }
@@ -112,6 +111,17 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
   const getState = async (c: Context, getStateOptions?: GetStateOptions): Promise<BillingState> =>
     getBillingState(storeOf(c), await requireUserId(c), plans, getStateOptions)
 
+  // Reuse the state billing.middleware() or an earlier gate computed for this
+  // request, unless it was computed for other statuses. Compared by reference:
+  // a different array only costs a second read.
+  const cachedOrGetState = async (
+    c: Context,
+    allowedStatuses: readonly string[] = DEFAULT_ENTITLED_STATUSES,
+  ): Promise<BillingState> => {
+    const cached = c.get('billing') as BillingState | undefined
+    return cached?.allowedStatuses === allowedStatuses ? cached : getState(c, { allowedStatuses })
+  }
+
   const billing: StripeBilling = {
     handlers: billingSyncHandlers({ store: options.store, userIdKey, warn: options.warn }),
 
@@ -122,26 +132,19 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
     requirePlan: (plan, opts) =>
       requirePlanMiddleware(
         Array.isArray(plan) ? plan : [plan],
-        async (c) =>
-          // Reuse the state billing.middleware() (or an earlier gate)
-          // already computed for this request — but only under the default
-          // statuses, since entitledPlans is computed for a specific
-          // allowedStatuses set.
-          (opts?.allowedStatuses === undefined
-            ? (c.get('billing') as BillingState | undefined)
-            : undefined) ?? getState(c, { allowedStatuses: opts?.allowedStatuses }),
+        (c) => cachedOrGetState(c, opts?.allowedStatuses),
         opts,
       ),
 
     middleware: () => async (c, next) => {
-      c.set('billing', (c.get('billing') as BillingState | undefined) ?? (await getState(c)))
+      c.set('billing', await cachedOrGetState(c))
       return next()
     },
 
+    // Linkage keys come LAST so a caller's metadata can never shadow the
+    // user id — dropping it silently orphans the subscription.
     checkoutParams: (userId, extra) => ({
       client_reference_id: userId,
-      // Linkage keys come LAST so a caller's metadata can never shadow the
-      // user id — dropping it silently orphans the subscription.
       metadata: { ...extra?.metadata, [userIdKey]: userId },
       subscription_data: {
         metadata: { ...extra?.subscriptionMetadata, [userIdKey]: userId },
@@ -150,25 +153,35 @@ export const stripeBilling = (options: StripeBillingOptions): StripeBilling => {
 
     syncFromStripe: async (c, opts) => {
       const store = storeOf(c)
-      const stripe = c.get('stripe') as Stripe | undefined
-      if (!stripe) {
-        throw new Error('hono-stripe/billing: no Stripe client on context.')
-      }
+      const stripe = getStripeFromContext(c)
       const userId = opts?.userId ?? (await requireUserId(c))
-      const customer = await store.getCustomerByUserId(userId)
-      if (!customer) return { synced: 0 }
-      const list = await stripe.subscriptions.list({
-        customer: customer.stripeCustomerId,
-        status: 'all',
-        limit: 100,
-      })
-      for (const sub of list.data) {
-        // Stamp lastEventCreated 0: a reconcile row must not swallow
-        // delayed webhook events — any real event (created > 0) may still
-        // legitimately refresh this snapshot with live API truth.
-        await store.upsertSubscription(mapSubscription(sub, userId, 0))
+      const [customer, subs] = await Promise.all([
+        store.getCustomerByUserId(userId),
+        store.getSubscriptionsByUserId(userId),
+      ])
+      // Subscriptions linked through their own metadata have no customer row,
+      // so take the customers they belong to as well.
+      const customerIds = new Set(subs.map((s) => s.stripeCustomerId))
+      if (customer) customerIds.add(customer.stripeCustomerId)
+      const syncOptions = { store, userIdKey, warn: options.warn }
+      let synced = 0
+      for (const customerId of customerIds) {
+        const list = await stripe.subscriptions.list({
+          customer: customerId,
+          status: 'all',
+          limit: 100,
+        })
+        for (const sub of list.data) {
+          // lastEventCreated 0 on a new row: a reconcile must not swallow
+          // delayed webhook events. An existing row keeps its value.
+          const written = await syncSubscriptionFromApi(syncOptions, stripe, sub.id, 0, {
+            reconcile: true,
+            fallbackUserId: userId,
+          })
+          if (written) synced++
+        }
       }
-      return { synced: list.data.length }
+      return { synced }
     },
   }
   return billing

@@ -4,7 +4,7 @@ import type { StripeWebhookHandlers } from '../webhooks'
 import type { BillingStore, BillingStoreResolver, BillingSubscriptionRow } from './types'
 import { resolveBillingStore } from './types'
 
-const DEFAULT_USER_ID_KEY = 'user_id'
+export const DEFAULT_USER_ID_KEY = 'user_id'
 
 export interface BillingSyncOptions {
   store: BillingStoreResolver
@@ -18,11 +18,11 @@ export interface BillingSyncOptions {
 
 const expand: { expand: string[] } = { expand: ['items.data.price'] }
 
-const getStripeFromContext = (c: Context): Stripe => {
+export const getStripeFromContext = (c: Context): Stripe => {
   const stripe = c.get('stripe') as Stripe | undefined
   if (!stripe) {
     throw new Error(
-      'hono-stripe/billing: no Stripe client on context. Register stripeMiddleware() before the webhook route.',
+      'hono-stripe/billing: no Stripe client on context. Register stripeMiddleware() first.',
     )
   }
   return stripe
@@ -33,9 +33,8 @@ const metadataOf = (
 ): Stripe.Metadata | undefined =>
   obj !== null && typeof obj === 'object' ? (obj.metadata ?? undefined) : undefined
 
-const customerIdOf = (
-  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null,
-): string | null => (typeof customer === 'string' ? customer : (customer?.id ?? null))
+const idOf = (ref: string | { id: string } | null | undefined): string | null =>
+  typeof ref === 'string' ? ref : (ref?.id ?? null)
 
 const resolveUserId = (
   opts: BillingSyncOptions,
@@ -75,7 +74,7 @@ export const mapSubscription = (
   return {
     id: sub.id,
     userId,
-    stripeCustomerId: customerIdOf(sub.customer) ?? '',
+    stripeCustomerId: idOf(sub.customer) ?? '',
     status: sub.status,
     priceIds: items
       .map((i) => (typeof i.price === 'string' ? i.price : i.price?.id))
@@ -97,57 +96,88 @@ type ResolvedBillingSyncOptions = Omit<BillingSyncOptions, 'store'> & {
   store: BillingStore
 }
 
-const resolveUserIdViaCustomer = async (
+/** Last resort: customer.metadata on the Stripe side. */
+const resolveUserIdViaApi = async (
   opts: ResolvedBillingSyncOptions,
   stripe: Stripe,
   customerId: string,
 ): Promise<string | null> => {
-  const existing = await opts.store.getCustomerByStripeId(customerId)
-  if (existing) return existing.userId
-  // Last resort: customer.metadata on the Stripe side.
   const customer = await stripe.customers.retrieve(customerId)
   if (customer.deleted) return null
   return resolveUserId(opts, customer)
 }
 
+/**
+ * Owner of a subscription. The customer link comes first: checkout already
+ * applied the documented resolution order when it created the link, so
+ * subscription metadata must not move the row to another user afterwards.
+ * A displaced customer has no link left: its rows keep their stored owner.
+ */
 const resolveUserIdForSubscription = async (
   opts: ResolvedBillingSyncOptions,
   stripe: Stripe,
   sub: Stripe.Subscription,
+  fallbackUserId?: string,
 ): Promise<string | null> => {
-  const direct = resolveUserId(opts, sub)
-  if (direct) return direct
-  const customerId = customerIdOf(sub.customer)
-  if (!customerId) return null
-  return resolveUserIdViaCustomer(opts, stripe, customerId)
+  const customerId = idOf(sub.customer)
+  const linked = customerId ? await opts.store.getCustomerByStripeId(customerId) : null
+  const known =
+    linked?.userId ||
+    resolveUserId(opts, sub) ||
+    (await opts.store.getSubscription(sub.id))?.userId ||
+    fallbackUserId
+  if (known) return known
+  return customerId ? resolveUserIdViaApi(opts, stripe, customerId) : null
+}
+
+export const report = (opts: Pick<BillingSyncOptions, 'warn'>, message: string): void =>
+  (opts.warn ?? console.warn)(`hono-stripe/billing: ${message}`)
+
+const MAX_SYNC_ATTEMPTS = 6
+
+export interface SyncSubscriptionOptions {
+  /** Write whatever Stripe returns, even for an event older than the row. */
+  reconcile?: boolean
+  /** Owner to use when neither the customer link nor metadata names one. */
+  fallbackUserId?: string
 }
 
 /**
- * The verified sync algorithm (spec/quint/billing_sync_2ev.qnt):
- * retrieve -> guarded write -> on tie, re-retrieve and write
- * unconditionally. The only policy proven to converge at quiescence.
+ * The verified sync algorithm (spec/quint/billing_sync_2ev.qnt,
+ * billing_refetch.qnt): retrieve -> guarded write. On a tie, read the row's
+ * revision, retrieve again, and write only if the revision is unchanged — a
+ * concurrent write means the response may be older than the row, so repeat.
+ * Throws when it keeps losing: the webhook then fails and Stripe redelivers.
+ *
+ * Resolves to false when no owner is resolvable (nothing is written).
  */
 export const syncSubscriptionFromApi = async (
   opts: ResolvedBillingSyncOptions,
   stripe: Stripe,
   subscriptionId: string,
   lastEventCreated: number,
-): Promise<void> => {
-  const sub = await stripe.subscriptions.retrieve(subscriptionId, expand)
-  const userId = await resolveUserIdForSubscription(opts, stripe, sub)
-  if (!userId) {
-    ;(opts.warn ?? console.warn)(
-      `hono-stripe/billing: skipping ${subscriptionId} — no resolvable userId.`,
+  { reconcile, fallbackUserId }: SyncSubscriptionOptions = {},
+): Promise<boolean> => {
+  let compareAndSet = reconcile
+  for (let attempt = 0; attempt < MAX_SYNC_ATTEMPTS; attempt++) {
+    // Read before the retrieve — see UpsertSubscriptionOptions.ifRevision.
+    const ifRevision = compareAndSet
+      ? ((await opts.store.getSubscription(subscriptionId))?.revision ?? null)
+      : undefined
+    const sub = await stripe.subscriptions.retrieve(subscriptionId, expand)
+    const userId = await resolveUserIdForSubscription(opts, stripe, sub, fallbackUserId)
+    if (!userId) {
+      report(opts, `skipping ${subscriptionId} — no resolvable userId.`)
+      return false
+    }
+    const result = await opts.store.upsertSubscription(
+      mapSubscription(sub, userId, lastEventCreated),
+      { ifRevision },
     )
-    return
+    if (result === 'written' || result === 'stale') return true
+    compareAndSet = true
   }
-  const result = await opts.store.upsertSubscription(mapSubscription(sub, userId, lastEventCreated))
-  if (result === 'tie') {
-    const fresh = await stripe.subscriptions.retrieve(subscriptionId, expand)
-    await opts.store.upsertSubscription(mapSubscription(fresh, userId, lastEventCreated), {
-      force: true,
-    })
-  }
+  throw new Error(`hono-stripe/billing: ${subscriptionId} kept changing during sync.`)
 }
 
 /**
@@ -160,19 +190,20 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
     ...opts,
     store: resolveBillingStore(opts.store, c),
   })
-  const syncSub = (
+  const syncSub = async (
     event:
       | Stripe.CustomerSubscriptionCreatedEvent
       | Stripe.CustomerSubscriptionUpdatedEvent
       | Stripe.CustomerSubscriptionDeletedEvent,
     c: Context,
-  ) =>
-    syncSubscriptionFromApi(
+  ): Promise<void> => {
+    await syncSubscriptionFromApi(
       resolved(c),
       getStripeFromContext(c),
       event.data.object.id,
       event.created,
     )
+  }
 
   return {
     'checkout.session.completed': async (event, c) => {
@@ -181,11 +212,9 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
       const stripe = getStripeFromContext(c)
       const ro = resolved(c)
       const store = ro.store
-      const customerId = customerIdOf(session.customer)
-      const subscriptionId =
-        typeof session.subscription === 'string'
-          ? session.subscription
-          : (session.subscription?.id ?? null)
+      const customerId = idOf(session.customer)
+      const subscriptionId = idOf(session.subscription)
+      const linked = customerId ? await store.getCustomerByStripeId(customerId) : null
       // Resolution order (spec/alloy/billing_link.als):
       // client_reference_id > session.metadata > subscription.metadata >
       // customer.metadata. Webhook payloads are NOT expanded — subscription
@@ -194,8 +223,7 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
       // shadow the metadata tiers.
       const userId =
         session.client_reference_id ||
-        resolveUserId(opts, session) ||
-        resolveUserId(opts, session.subscription) ||
+        resolveUserId(opts, session, session.subscription) ||
         (subscriptionId
           ? resolveUserId(opts, await stripe.subscriptions.retrieve(subscriptionId, expand))
           : null) ||
@@ -203,14 +231,12 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
           opts,
           session.customer as { metadata?: Stripe.Metadata | null } | string | null,
         ) ||
-        (customerId ? await resolveUserIdViaCustomer(ro, stripe, customerId) : null)
+        linked?.userId ||
+        (customerId ? await resolveUserIdViaApi(ro, stripe, customerId) : null)
 
       if (userId && customerId) {
-        const now = Math.floor(Date.now() / 1000)
-        const existing = await store.getCustomerByStripeId(customerId)
-        if (existing && existing.userId !== userId) {
-          await store.relinkCustomer(customerId, userId)
-        } else if (!existing) {
+        if (!linked) {
+          const now = Math.floor(Date.now() / 1000)
           await store.upsertCustomer({
             userId,
             stripeCustomerId: customerId,
@@ -222,14 +248,19 @@ export const billingSyncHandlers = (opts: BillingSyncOptions): StripeWebhookHand
             updatedAt: now,
           })
         }
+        // Always relink, even for a new or unchanged link: it re-owners
+        // subscription rows that arrived before this checkout, and finishes
+        // a cascade that a previous delivery left half done.
+        await store.relinkCustomer(customerId, userId)
       } else if (customerId && !userId) {
-        ;(opts.warn ?? console.warn)(
-          `hono-stripe/billing: checkout.session.completed ${session.id} has no resolvable userId — customer ${customerId} left unlinked.`,
+        report(
+          opts,
+          `checkout.session.completed ${session.id} has no resolvable userId — customer ${customerId} left unlinked.`,
         )
       }
 
       if (subscriptionId) {
-        await syncSubscriptionFromApi(resolved(c), stripe, subscriptionId, event.created)
+        await syncSubscriptionFromApi(ro, stripe, subscriptionId, event.created)
       }
     },
     'customer.subscription.created': syncSub,

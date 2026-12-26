@@ -57,6 +57,12 @@ const json = (c: Context, status: number, body: StripeErrorBody) => c.json(body,
 type StripeError = InstanceType<typeof Stripe.errors.StripeError>
 
 /**
+ * The message of a Stripe error without the `[req_…] ` prefix that stripe-node 23+
+ * adds — the request id is already returned separately as `requestId`.
+ */
+const messageOf = (err: StripeError): string => err.message.replace(/^\[req_\w+\]\s*/, '')
+
+/**
  * Map a `StripeError` to an HTTP response.
  *
  * - `StripeCardError` → 402 (message/decline_code are user-facing, safe;
@@ -91,7 +97,7 @@ export const stripeErrorResponse = (c: Context, err: StripeError, locale?: Local
         retryable: isSoftDecline('generic_decline'),
       })
     }
-    return body(402, 'card_error', err.message, {
+    return body(402, 'card_error', messageOf(err), {
       code: declineCode,
       userMessage: declineCode ? getDeclineMessage(declineCode, locale) : undefined,
       // Only a real decline_code classifies soft/hard; `card_declined` etc.
@@ -103,10 +109,10 @@ export const stripeErrorResponse = (c: Context, err: StripeError, locale?: Local
     err instanceof errors.StripeInvalidRequestError ||
     err instanceof errors.TemporarySessionExpiredError
   ) {
-    return body(400, 'invalid_request', err.message, { code: err.code })
+    return body(400, 'invalid_request', messageOf(err), { code: err.code })
   }
   if (err instanceof errors.StripeIdempotencyError) {
-    return body(409, 'idempotency_error', err.message, { code: err.code })
+    return body(409, 'idempotency_error', messageOf(err), { code: err.code })
   }
   if (err instanceof errors.StripeSignatureVerificationError) {
     return body(400, 'signature_verification_failed', 'Webhook signature verification failed.')
@@ -125,7 +131,7 @@ export const stripeErrorResponse = (c: Context, err: StripeError, locale?: Local
     return body(500, 'stripe_auth_error', 'Stripe integration is misconfigured.')
   }
   if (typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
-    return body(err.statusCode, 'stripe_error', err.message, { code: err.code })
+    return body(err.statusCode, 'stripe_error', messageOf(err), { code: err.code })
   }
   return body(502, 'stripe_error', 'Stripe request failed.')
 }

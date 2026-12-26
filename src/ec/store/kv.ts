@@ -46,9 +46,7 @@ export interface KvCartStoreOptions {
 // escape: ids are server-side values and ':' in one is a bug or an attack.
 const checkId = (kind: string, id: string) => {
   if (id.includes(':')) {
-    throw new Error(
-      `hono-stripe/ec: ${kind} must not contain ':' (the key-layout separator): ${JSON.stringify(id)}`,
-    )
+    throw new Error(`hono-stripe/ec: ${kind} must not contain ':': ${id}`)
   }
 }
 
@@ -89,7 +87,7 @@ const isCartItem = (v: unknown): v is CartItem =>
  */
 export const kvCartStore = (kv: CartKVNamespace, options: KvCartStoreOptions = {}): CartStore => {
   if (options.ttlSeconds !== undefined && options.ttlSeconds < 60) {
-    throw new Error('hono-stripe/ec: ttlSeconds must be >= 60 (KV minimum expirationTtl)')
+    throw new Error('hono-stripe/ec: ttlSeconds must be >= 60')
   }
   const prefix = options.keyPrefix ?? ''
 

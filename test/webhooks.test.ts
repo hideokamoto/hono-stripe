@@ -307,6 +307,19 @@ describe('mergeWebhookHandlers', () => {
     expect(await res.text()).toBe('custom')
   })
 
+  it('runs later handlers even when an earlier one returned a response', async () => {
+    const fulfill = vi.fn()
+    const merged = mergeWebhookHandlers(
+      { 'payment_intent.succeeded': () => new Response('first') },
+      { 'payment_intent.succeeded': fulfill },
+    )
+    const res = await postEvent(buildApp({ on: merged }), 'payment_intent.succeeded', {
+      id: 'pi_1',
+    })
+    expect(fulfill).toHaveBeenCalledOnce()
+    expect(await res.text()).toBe('first')
+  })
+
   it('keeps distinct event keys from each map', async () => {
     const seen: string[] = []
     const merged = mergeWebhookHandlers(

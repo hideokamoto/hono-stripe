@@ -15,6 +15,7 @@ not just the code.
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `quint/billing_sync.qnt`     | Full sync protocol: event emission, duplicate + out-of-order delivery, dedupe store, handler failures + redelivery, concurrent in-flight handlers, four write policies, atomic vs non-atomic stores. Owns the dedupe / at-least-once questions. |
 | `quint/billing_sync_2ev.qnt` | Minimal scalar model: one subscription, two same-second events. All concurrency and tie mechanisms, no maps. The model Apalache can exhaust — this is the canonical correctness claim.                                                          |
+| `quint/billing_refetch.qnt`  | The tie path with refetch and write as separate steps: shows why an unconditional write after the refetch loses updates, and that a compare-and-set on the row revision converges.                                                              |
 | `alloy/billing_link.als`     | Schema relational invariants + userId linkage rules + gate fairness. Counterexamples define requirements the sync/entitlement code must enforce (the schema alone cannot).                                                                      |
 
 ## Running
@@ -34,12 +35,12 @@ npx @informalsystems/quint run spec/quint/billing_sync_2ev.qnt \
 Four commands are registered in `.chunk/config.json` and run remotely via
 `chunk validate <name>` (they auto-sync, pick a sidecar, and stream output):
 
-| Command                         | What it does                                                   | Needs |
-| ------------------------------- | -------------------------------------------------------------- | ----- |
-| `chunk validate spec-typecheck` | `quint typecheck` on both models                               | Node  |
-| `chunk validate spec-sim`       | `quint run` all 8 invariants, 20k samples each                 | Node  |
-| `chunk validate spec-verify`    | `quint verify` (Apalache) all 8 invariants, exhaustive         | JVM   |
-| `chunk validate spec-alloy`     | `java -jar ~/tools/alloy.jar exec spec/alloy/billing_link.als` | JVM   |
+| Command                         | What it does                                                                                           | Needs |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ | ----- |
+| `chunk validate spec-typecheck` | `quint typecheck` on all models                                                                        | Node  |
+| `chunk validate spec-sim`       | `quint run` all invariants, 20k samples each                                                           | Node  |
+| `chunk validate spec-verify`    | `quint verify` (Apalache) all invariants, exhaustive; fails if a verdict differs from the tables below | JVM   |
+| `chunk validate spec-alloy`     | `java -jar ~/tools/alloy.jar exec spec/alloy/billing_link.als`                                         | JVM   |
 
 `spec-verify` is the strong claim — run it after changing any state
 assignment or `writeDecision`. `spec-sim` is the cheap pre-commit check.
@@ -117,16 +118,28 @@ counterexample (a failed-then-retried handler executes twice).
 - Every policy under a non-atomic store: the check-then-put gap means a
   commit can apply a decision computed against a row that has since changed.
 
+`billing_sync_2ev.qnt` treats the tie refetch and the write after it as one
+step. `quint/billing_refetch.qnt` separates them (row already stored in second
+1; event 1 ties, event 2 is in the same or the next second). Exhaustive
+Apalache verification, depth 14:
+
+| Write after the refetch                           | Result                 |
+| ------------------------------------------------- | ---------------------- |
+| unconditional (`convForce`)                       | counterexample         |
+| only if the row revision is unchanged (`convCas`) | **holds (exhaustive)** |
+
 ## Design requirements derived
 
 These are obligations the implementation must satisfy:
 
 1. **Sync algorithm is fixed**: fetch-on-event, guarded write
-   `lastEventCreated > stored`, and on a _tie_ re-retrieve the subscription
-   from the API and write unconditionally. No `payload` mode — it is
+   `lastEventCreated > stored`, and on a _tie_ read the row revision,
+   re-retrieve the subscription from the API, and write only if the revision
+   is unchanged — otherwise repeat. No `payload` mode — it is
    provably non-convergent, so offering it would be shipping a footgun.
 2. **`BillingStore.upsertSubscription` must distinguish** `written` /
-   `stale` / `tie` so the sync engine can apply the tie-refetch rule.
+   `stale` / `tie` / `conflict` so the sync engine can apply the tie-refetch
+   rule. Every change to a row, including a re-link, bumps its revision.
 3. **Store atomicity requirement**: the guard must execute atomically
    (SQL `ON CONFLICT DO UPDATE ... WHERE`). KV is provably best-effort —
    documented as such, with `syncFromStripe` as the recovery path.
@@ -142,7 +155,9 @@ These are obligations the implementation must satisfy:
    user, `getState` must define "best" explicitly (status priority, then
    `lastEventCreated` desc, then id).
 8. **userId resolution order is specified**: `client_reference_id` >
-   `session.metadata` > `subscription.metadata` > `customer.metadata`.
+   `session.metadata` > `subscription.metadata` > `customer.metadata`. The
+   resulting customer link then decides the owner of the customer's
+   subscriptions; later events must not move them back to a metadata value.
 9. **Plan gates evaluate every entitled subscription** (`GateFairness`):
    the "best" pick is a display rule, not a gate — a user holding any
    entitled subscription matching a required plan must pass. `getState`
@@ -159,18 +174,19 @@ These are obligations the implementation must satisfy:
 
 ## Implementation coverage
 
-| Design requirement                     | Implementation                                         | Test                                                                           |
-| -------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| fetch + guard + tie-refetch sync       | `src/billing/sync.ts` (`syncSubscriptionFromApi`)      | `test/billing_sync.test.ts` (vector replay)                                    |
-| `written`/`stale`/`tie` upsert         | `src/billing/store/sql.ts`, `store/memory.ts`          | `test/billing_store.test.ts`                                                   |
-| Atomic DB guard                        | `sqlBillingStore` — `ON CONFLICT DO UPDATE ... WHERE`  | `test/billing_store.test.ts` (sqlite backend)                                  |
-| Schedule coverage                      | —                                                      | `test/fixtures/sync/*.json` (Quint MBT traces via `spec/tools/itf2vector.mjs`) |
-| Idempotent mirror / retryable handlers | event-guarded upsert                                   | vector replay + store contract                                                 |
-| Relink cascade                         | `relinkCustomer` in both adapters                      | `test/billing_store.test.ts`                                                   |
-| No orphan paid subs                    | `resolveUserIdForSubscription` + `warn`                | `test/billing_sync.test.ts`                                                    |
-| Deterministic pick                     | `pickBestSubscription` in `src/billing/entitlement.ts` | `test/billing_entitlement.test.ts`                                             |
-| Gate fairness (any-match)              | `entitledPlans` + `requirePlanMiddleware`              | `test/billing_entitlement.test.ts`                                             |
-| userId resolution order                | `checkout.session.completed` handler                   | `test/billing_sync.test.ts`                                                    |
+| Design requirement                        | Implementation                                         | Test                                                                           |
+| ----------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| fetch + guard + tie-refetch sync          | `src/billing/sync.ts` (`syncSubscriptionFromApi`)      | `test/billing_sync.test.ts` (vector replay)                                    |
+| `written`/`stale`/`tie`/`conflict` upsert | `src/billing/store/sql.ts`, `store/memory.ts`          | `test/billing_store.test.ts`                                                   |
+| Tie refetch vs. concurrent write          | `syncSubscriptionFromApi` + `ifRevision`               | `test/billing_sync.test.ts`, `test/billing_store.test.ts`                      |
+| Atomic DB guard                           | `sqlBillingStore` — `ON CONFLICT DO UPDATE ... WHERE`  | `test/billing_store.test.ts` (sqlite backend)                                  |
+| Schedule coverage                         | —                                                      | `test/fixtures/sync/*.json` (Quint MBT traces via `spec/tools/itf2vector.mjs`) |
+| Idempotent mirror / retryable handlers    | event-guarded upsert                                   | vector replay + store contract                                                 |
+| Relink cascade                            | `relinkCustomer` in both adapters                      | `test/billing_store.test.ts`                                                   |
+| No orphan paid subs                       | `resolveUserIdForSubscription` + `warn`                | `test/billing_sync.test.ts`                                                    |
+| Deterministic pick                        | `pickBestSubscription` in `src/billing/entitlement.ts` | `test/billing_entitlement.test.ts`                                             |
+| Gate fairness (any-match)                 | `entitledPlans` + `requirePlanMiddleware`              | `test/billing_entitlement.test.ts`                                             |
+| userId resolution order                   | `checkout.session.completed` handler                   | `test/billing_sync.test.ts`                                                    |
 
 ## `ec` — cart storage on a weak KVS (spec/quint/cart_ops.qnt, spec/alloy/cart_link.als)
 
@@ -208,7 +224,7 @@ Alloy scenarios (all SAT — app-level rules the layout cannot enforce):
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | Pure put/delete mutations, no read-modify-write                                  | `CartStore` contract (`src/ec/types.ts`), `memoryCartStore`, `kvCartStore` | `test/helpers/cartStoreContract.ts` (run against every adapter)                  |
 | Checkout = enumerate → snapshot → delete only snapshotted keys                   | `checkout` + `drain` (`src/ec/index.ts`)                                   | `test/ec_cart.test.ts`                                                           |
-| Webhook drain on `checkout.session.completed` (payment only)                     | `handlers` — `client_reference_id` carries the cart id                     | `test/ec_cart.test.ts`                                                           |
+| Webhook drain once paid: `completed` or `async_payment_succeeded`                | `handlers` — `client_reference_id` carries the cart id                     | `test/ec_cart.test.ts`                                                           |
 | `list` enumerates every line (no truncation)                                     | `kvCartStore` paginates to `list_complete`                                 | `test/ec_store_kv.test.ts`                                                       |
 | Stale-charge hazard (documented boundary, not enforceable)                       | `CartStore` JSDoc; `warn` on truncated drain                               | —                                                                                |
 | Post-snapshot re-add loss (documented boundary)                                  | `drain`/`handlers` JSDoc — `noPostSnapWriteLoss`                           | `test/ec_vectors.test.ts` (boundary vectors)                                     |
@@ -219,5 +235,5 @@ Alloy scenarios (all SAT — app-level rules the layout cannot enforce):
 | Login merge anon + user carts (`TwoCartsOneUser`)                                | `merge`                                                                    | `test/ec_cart.test.ts`                                                           |
 | Merge conflict → newer addedAt wins (`MergeConflict`)                            | `merge` addedAt comparison                                                 | `test/ec_cart.test.ts`                                                           |
 | Refuse empty checkout (`EmptyCheckout`)                                          | `checkout` throws                                                          | `test/ec_cart.test.ts`                                                           |
-| Populate resolvable owner (`OrphanCheckout`)                                     | `checkout` stamps `client_reference_id: cartId`                            | `test/ec_cart.test.ts`                                                           |
+| Populate resolvable owner (`OrphanCheckout`)                                     | `cartIdOf` rejects an empty id; `checkout` stamps it                       | `test/ec_cart.test.ts`                                                           |
 | One line per price (`DuplicatePriceInCart`)                                      | `CartItem` keyed by `priceId`                                              | `test/ec_cart.test.ts`                                                           |

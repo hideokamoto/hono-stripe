@@ -108,8 +108,8 @@ serve(app)
 `stripeWebhook` composes the three things every Stripe webhook endpoint needs:
 
 1. **Verify** — `constructEventAsync` (async WebCrypto, Workers-safe). Missing
-   or bad signatures get a `400`, not a `500`, so Stripe doesn't retry
-   invalid requests.
+   or bad signatures get a `400`. Stripe retries any non-2xx response, so a
+   wrong signing secret shows up as repeated failed deliveries.
 2. **Route** — handlers keyed by event type, with `event.data.object` narrowed
    to the concrete resource type for every event type the SDK knows.
 3. **Dedupe** — Stripe retries deliveries for up to ~3 days. Pass a store to
@@ -147,8 +147,9 @@ The Stripe client for verification comes from `c.var.stripe` when
 
 - A handler may `return c.json(...)` / `Response` (sent verbatim) or return
   nothing (`200 { received: true }`).
-- A handler that throws surfaces as a `500` via Hono's error handling, so
-  Stripe retries — and since the dedupe claim is released on failure (a throw
+- A handler that throws goes to Hono's error handling: a `500` by default, or
+  the status of a thrown `HTTPException` / your own `onError`. Any non-2xx
+  makes Stripe retry — and since the dedupe claim is released on failure (a throw
   **or a returned non-2xx `Response`**), retries are processed normally.
 - `verifyStripeSignature(c, { secret })` remains available from
   `hono-stripe/webhook` as the bare primitive if you want a `switch` instead
@@ -214,9 +215,13 @@ expect(res.status).toBe(200)
 Local subscription mirror + plan-gating, in the Cashier style: webhook
 handlers keep `stripe_customers` / `stripe_subscriptions` rows in your own
 database, and entitlement checks read from there instead of the Stripe API.
-The sync protocol (fetch-on-event + timestamp-guarded write + refetch on
-same-second ties) was model-checked for duplicate, out-of-order, and
+The sync protocol (fetch-on-event + timestamp-guarded write + refetch and
+compare-and-set on same-second ties) was model-checked for duplicate, out-of-order, and
 concurrent deliveries — see `spec/`.
+
+Apply `BILLING_SCHEMA_SQLITE` / `BILLING_SCHEMA_PG` first, and the
+`stripe_events` table from [Webhook handling](#stripeeventstore) if you use
+`d1EventStore`.
 
 ```ts
 import { stripeBilling, sqlBillingStore } from 'hono-stripe/billing'
@@ -258,7 +263,8 @@ app.get('/pro/data', billing.requirePlan(['pro', 'team']), (c) => c.text('ok'))
 Link your app user to Stripe at checkout with `billing.checkoutParams(userId)`
 (merge your own keys via the second argument — the linkage key always wins);
 userId resolution order is `client_reference_id` → session metadata →
-subscription metadata → customer metadata. Cloudflare Workers KV cannot be a
+subscription metadata → customer metadata. Once a customer is linked, that
+link decides the owner of its subscriptions. Cloudflare Workers KV cannot be a
 correctness-complete mirror (no atomic check-and-write) — use the SQL store as
 source of truth and `syncFromStripe()` for reconciliation.
 
@@ -302,8 +308,9 @@ app.post('/checkout', async (c) => {
   return c.redirect(session.url!)
 })
 
-// Drains the snapshotted lines on checkout.session.completed, then calls
-// onDrained with the session's line items.
+// Drains the snapshotted lines once the session is paid (register both
+// checkout.session.completed and checkout.session.async_payment_succeeded),
+// then calls onDrained with the session's line items.
 app.post('/webhook', stripeWebhook({ on: cart.handlers }))
 ```
 
@@ -361,8 +368,9 @@ app.get('/', async (c) => {
 })
 ```
 
-`intent="checkout"` switches to Checkout Session mode
-(`checkout-session-client-secret`). `StripeElementsScript` (the `<script
+`intent="checkout"` switches to Checkout Session mode. It works with both
+`endpoint` and `clientSecret`; an inline module script starts the element, so a
+Content Security Policy has to allow it. `StripeElementsScript` (the `<script
 type="module">` loader) is rendered automatically; pass `src` to self-host
 instead of using the CDN.
 
@@ -453,6 +461,9 @@ Cloudflare Workers Static Assets). Run it locally with `pnpm -C docs dev`; see
 pnpm test              # unit tests (mocked Stripe client, no network)
 pnpm test:integration  # integration tests against stripe-mock
 ```
+
+Development needs Node 22.14 or later: the unit tests use `better-sqlite3` 13,
+which does not run on older versions. (The published package supports Node 20.)
 
 The integration tests (`test/integration/`) drive the real `stripe` SDK over
 HTTP against [stripe-mock](https://github.com/stripe/stripe-mock), so they

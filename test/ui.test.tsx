@@ -15,18 +15,35 @@ const AsyncFunction = (async () => {}).constructor as new (
 
 type Node = Record<string, unknown>
 
-// Runs the endpoint-mode bootstrap script from rendered HTML against a stub
+// Runs the inline bootstrap script from rendered HTML against a stub
 // `fetch` and `document`, and reports what it did to the page.
-const runBootstrap = async (html: string, fetch: typeof globalThis.fetch) => {
-  const start = html.indexOf('let data;')
+const runBootstrap = async (
+  html: string,
+  fetch: typeof globalThis.fetch,
+  whenDefined: (name: string) => Promise<unknown> = async () => undefined,
+) => {
+  const start = html.indexOf('const form = ')
   const script = html.slice(start, html.indexOf('</script>', start))
-  const nodes: Record<string, Node> = { form: {}, 'form-error': { hidden: true } }
+  const initStripeWithCheckoutSession = vi.fn(async () => {})
+  const nodes: Record<string, Node> = {
+    form: Object.create({ initStripeWithCheckoutSession }) as Node,
+    'form-error': { hidden: true },
+  }
   const document = { getElementById: (id: string) => nodes[id] ?? null }
-  const error = await new AsyncFunction('fetch', 'document', script)(fetch, document).then(
+  const error = await new AsyncFunction('fetch', 'document', 'customElements', script)(
+    fetch,
+    document,
+    { whenDefined },
+  ).then(
     () => undefined,
     (err: unknown) => err,
   )
-  return { element: nodes.form!, alert: nodes['form-error']!, error }
+  return {
+    element: { ...nodes.form! },
+    alert: nodes['form-error']!,
+    error,
+    initStripeWithCheckoutSession,
+  }
 }
 
 describe('StripeElementsScript', () => {
@@ -51,18 +68,18 @@ describe('StripePaymentForm', () => {
     expect(html).toMatch(/id="hono-stripe-payment-[0-9a-f-]{36}"/)
     expect(html).toContain('publishable-key="pk_test_1"')
     expect(html).toContain(STRIPE_ELEMENTS_CDN_URL)
-    expect(html).toContain('fetch("/api/payment-intent"')
-    expect(html).toContain('el.intentClientSecret = data.clientSecret')
-  })
-
-  it('uses checkoutSessionClientSecret in checkout mode', async () => {
-    const html = await render(<StripePaymentForm endpoint="/api/checkout" intent="checkout" />)
-    expect(html).toContain('el.checkoutSessionClientSecret = data.clientSecret')
+    expect(html).toContain('"endpoint":"/api/payment-intent"')
+    expect(html).toContain('fetch(')
   })
 
   it('renders an SSR clientSecret as an attribute without a bootstrap script', async () => {
     const html = await render(<StripePaymentForm clientSecret="pi_1_secret_abc" />)
     expect(html).toContain('intent-client-secret="pi_1_secret_abc"')
+    expect(html).not.toContain('fetch(')
+  })
+
+  it('does not call the endpoint when a clientSecret is given', async () => {
+    const html = await render(<StripePaymentForm clientSecret="pi_1_secret" endpoint="/api/pi" />)
     expect(html).not.toContain('fetch(')
   })
 
@@ -76,7 +93,7 @@ describe('StripePaymentForm', () => {
     const ids = [...html.matchAll(/<stripe-payment-element id="([^"]+)"/g)].map((m) => m[1])
     expect(ids).toHaveLength(2)
     expect(ids[0]).not.toBe(ids[1])
-    for (const id of ids) expect(html).toContain(`getElementById("${id}")`)
+    for (const id of ids) expect(html).toContain(`const form = {"id":"${id}"`)
   })
 
   it('escapes < in inlined values so </script> cannot close the script', async () => {
@@ -87,7 +104,7 @@ describe('StripePaymentForm', () => {
         publishableKey="pk</script>"
       />,
     )
-    const script = html.slice(html.indexOf('const res = await fetch'))
+    const script = html.slice(html.indexOf('const form = '))
     expect(script.slice(0, script.indexOf('</script>'))).toContain('el.intentClientSecret')
     expect(html).not.toContain('<script>alert(1)')
     expect(html).toContain('\\u003c/script>')
@@ -192,5 +209,65 @@ describe('StripePaymentForm endpoint bootstrap', () => {
       hidden: false,
       textContent: 'Payment form failed to load. Please try again.',
     })
+  })
+})
+
+describe('StripePaymentForm intent="checkout"', () => {
+  it('starts the session from the endpoint through the element method', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ clientSecret: 'cs_1_secret', publishableKey: 'pk_from_server' }),
+    )
+    const html = await render(
+      <StripePaymentForm id="form" intent="checkout" endpoint="/api/cs" publishableKey="pk_1" />,
+    )
+
+    const { element, error, initStripeWithCheckoutSession } = await runBootstrap(html, fetch)
+
+    expect(error).toBeUndefined()
+    // A key on the element would start it in PaymentIntent mode.
+    expect(html).not.toContain('publishable-key=')
+    expect(element).toEqual({ checkoutSessionClientSecret: 'cs_1_secret' })
+    expect(initStripeWithCheckoutSession).toHaveBeenCalledExactlyOnceWith(
+      'pk_from_server',
+      'cs_1_secret',
+    )
+  })
+
+  it('starts an SSR session without a request or a PaymentIntent-mode attribute', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    const html = await render(
+      <StripePaymentForm
+        id="form"
+        intent="checkout"
+        clientSecret="cs_1_secret"
+        publishableKey="pk_1"
+      />,
+    )
+
+    const { error, initStripeWithCheckoutSession } = await runBootstrap(html, fetch)
+
+    expect(error).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(html).not.toContain('publishable-key=')
+    expect(html).not.toContain('intent-client-secret=')
+    expect(initStripeWithCheckoutSession).toHaveBeenCalledExactlyOnceWith('pk_1', 'cs_1_secret')
+  })
+
+  it('waits until the element is defined before calling its method', async () => {
+    let define = () => {}
+    const defined = new Promise<void>((resolve) => {
+      define = resolve
+    })
+    const whenDefined = vi.fn(() => defined)
+    const html = await render(
+      <StripePaymentForm id="form" intent="checkout" clientSecret="cs_1" publishableKey="pk_1" />,
+    )
+
+    const running = runBootstrap(html, vi.fn<typeof globalThis.fetch>(), whenDefined)
+    await vi.waitFor(() => expect(whenDefined).toHaveBeenCalledWith('stripe-payment-element'))
+    define()
+    const { initStripeWithCheckoutSession } = await running
+
+    expect(initStripeWithCheckoutSession).toHaveBeenCalledOnce()
   })
 })

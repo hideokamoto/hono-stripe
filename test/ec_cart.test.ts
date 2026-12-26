@@ -49,6 +49,12 @@ describe('stripeCart — item ops (spec/quint/cart_ops.qnt)', () => {
     expect(await cart.items(c)).toEqual([])
   })
 
+  it.each([0.5, Number.NaN, Number.POSITIVE_INFINITY])('set rejects quantity %s', async (q) => {
+    const cart = setup()
+    await expect(cart.set(c, 'price_a', q)).rejects.toThrow(RangeError)
+    expect(await cart.items(c)).toEqual([])
+  })
+
   it('remove deletes a single line and leaves others', async () => {
     const cart = setup()
     await cart.set(c, 'price_a', 1)
@@ -127,10 +133,14 @@ describe('stripeCart — checkout + drain (spec/quint/cart_ops.qnt)', () => {
     await expect(setup().checkout(c)).rejects.toThrow(/empty/i)
   })
 
-  it('refuses checkout when the cart owner id is unresolvable (Alloy: OrphanCheckout)', async () => {
-    const cart = stripeCart({ store: memoryCartStore(), user: () => '' })
-    await cart.set(c, 'price_a', 1)
+  it('refuses every operation when the cart owner id is unresolvable (Alloy: OrphanCheckout)', async () => {
+    const store = memoryCartStore()
+    const cart = stripeCart({ store, user: () => '' })
+    await expect(cart.set(c, 'price_a', 1)).rejects.toThrow(/owner/i)
+    await expect(cart.items(c)).rejects.toThrow(/owner/i)
+    await expect(cart.merge(c, 'sess_anon')).rejects.toThrow(/owner/i)
     await expect(cart.checkout(c)).rejects.toThrow(/owner/i)
+    expect(await store.list('')).toEqual([])
   })
 
   it('supports an async user resolver', async () => {
@@ -172,10 +182,17 @@ describe('stripeCart — checkout + drain (spec/quint/cart_ops.qnt)', () => {
 })
 
 describe('stripeCart — webhook handlers', () => {
-  const sessionEvent = (mode: string, refId: string | null) =>
+  const sessionEvent = (mode: string, refId: string | null, paymentStatus = 'paid') =>
     ({
       type: 'checkout.session.completed',
-      data: { object: { id: 'cs_1', mode, client_reference_id: refId } },
+      data: {
+        object: {
+          id: 'cs_1',
+          mode,
+          client_reference_id: refId,
+          payment_status: paymentStatus,
+        },
+      },
     }) as unknown as Stripe.CheckoutSessionCompletedEvent
 
   it('drains snapshotted keys of the cart named by client_reference_id', async () => {
@@ -196,6 +213,36 @@ describe('stripeCart — webhook handlers', () => {
 
     await cart.handlers['checkout.session.completed']?.(sessionEvent('payment', 'u1'), wc)
     expect(await store.list('u1')).toEqual([{ priceId: 'p2', quantity: 1, addedAt: 1 }])
+  })
+
+  it('keeps an unpaid cart until the delayed payment succeeds', async () => {
+    const store = memoryCartStore()
+    const cart = setup('u1', store)
+    await store.put('u1', { priceId: 'p1', quantity: 2, addedAt: 1 })
+    const listLineItems = vi.fn().mockResolvedValue({ data: [{ price: { id: 'p1' } }] })
+    const wc = { get: () => ({ checkout: { sessions: { listLineItems } } }) } as never
+
+    const unpaid = sessionEvent('payment', 'u1', 'unpaid')
+    await cart.handlers['checkout.session.completed']?.(unpaid, wc)
+    expect(await store.list('u1')).toHaveLength(1)
+
+    const succeeded = sessionEvent('payment', 'u1') as unknown
+    await cart.handlers['checkout.session.async_payment_succeeded']?.(
+      succeeded as Stripe.CheckoutSessionAsyncPaymentSucceededEvent,
+      wc,
+    )
+    expect(await store.list('u1')).toEqual([])
+  })
+
+  it('drains a session that needed no payment', async () => {
+    const store = memoryCartStore()
+    const cart = setup('u1', store)
+    await store.put('u1', { priceId: 'p1', quantity: 1, addedAt: 1 })
+    const listLineItems = vi.fn().mockResolvedValue({ data: [{ price: { id: 'p1' } }] })
+    const wc = { get: () => ({ checkout: { sessions: { listLineItems } } }) } as never
+    const free = sessionEvent('payment', 'u1', 'no_payment_required')
+    await cart.handlers['checkout.session.completed']?.(free, wc)
+    expect(await store.list('u1')).toEqual([])
   })
 
   it('ignores non-payment sessions (subscription checkouts belong to billing)', async () => {
