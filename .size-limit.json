@@ -8,7 +8,7 @@
   {
     "name": "ESM (dist/webhooks.js)",
     "path": "dist/webhooks.js",
-    "limit": "2 kB",
+    "limit": "2.25 kB",
     "brotli": true
   },
   {

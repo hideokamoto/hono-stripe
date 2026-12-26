@@ -157,6 +157,8 @@ handlers, `secret` and `dedupe`. TypeScript does not infer it from
 - A handler that throws surfaces as a `500` via Hono's error handling, so
   Stripe retries — and since the dedupe claim is released when a handler fails,
   retries are processed normally.
+- A delivery that arrives while another one is still running the handler gets a
+  `409`, so Stripe retries it in case the first one fails.
 - `verifyStripeSignature(c, { secret })` remains available from
   `hono-stripe/webhook` as the bare primitive if you want a `switch` instead
   of a router.
@@ -179,7 +181,8 @@ if the handler throws or returns non-2xx. `memoryEventStore()` is provided for
 dev and single-process use. **Workers KV is eventually consistent and cannot
 provide an atomic claim — do not use it for dedupe.** See the
 [webhooks guide](docs/src/content/docs/guides/webhooks.md) for the D1 table
-schema and a DynamoDB example. Default retention is 3 days.
+schema, a DynamoDB example, and `StripeEventLeaseStore`, which also recovers
+events after a crash or a store outage (the built-in stores implement it). Default retention is 3 days.
 
 ## Testing — `hono-stripe/testing`
 

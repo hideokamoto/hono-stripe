@@ -9,7 +9,9 @@
  * A {@link StripeEventStore} atomically claims an event id before the handler
  * runs, so concurrent deliveries of the same event cannot both execute it. The
  * claim is released if the handler throws or returns a non-2xx response, so a
- * failed delivery is retried normally.
+ * failed delivery is retried normally. A {@link StripeEventLeaseStore} also
+ * tells an event in progress from a processed one, so an event whose delivery
+ * crashed, or could not be released, is still retried.
  */
 
 /**
@@ -39,6 +41,43 @@ export interface StripeEventStore {
   release(eventId: string): Promise<void>
 }
 
+/** What {@link StripeEventLeaseStore.start} found. */
+export type StripeEventStart = 'started' | 'processing' | 'done'
+
+/**
+ * A {@link StripeEventStore} that tells an event in progress from a processed
+ * one. `stripeWebhook` uses these three methods instead of `claim` and
+ * `release` when a store has them, as {@link d1EventStore} and
+ * {@link memoryEventStore} do.
+ *
+ * A delivery holds the event for a short lease. If it crashes, or the store
+ * fails while it gives up, the lease runs out and a later retry from Stripe
+ * runs the handler: until then retries are refused, not acknowledged.
+ *
+ * All methods must reject when they fail.
+ */
+export interface StripeEventLeaseStore extends StripeEventStore {
+  /**
+   * Atomically start processing `eventId`, unless it is processed (`'done'`) or
+   * another delivery's lease is live (`'processing'`). Of any number of
+   * concurrent callers, exactly one gets `'started'`.
+   */
+  start(eventId: string, leaseSeconds: number): Promise<StripeEventStart>
+  /**
+   * Record `eventId` as processed for `ttlSeconds`. Called again if it rejects,
+   * so completing twice must be harmless.
+   */
+  complete(eventId: string, ttlSeconds: number): Promise<void>
+  /**
+   * End the lease after the handler failed. Never called again if it rejects:
+   * by then another delivery may hold the lease.
+   */
+  abandon(eventId: string): Promise<void>
+}
+
+// Event ids never contain a colon, so this cannot collide with another event.
+const processingKey = (eventId: string): string => `${eventId}:processing`
+
 export interface MemoryEventStoreOptions {
   /** Store capacity. Oldest entries are evicted when exceeded. Default: 1000. */
   maxEntries?: number
@@ -52,24 +91,40 @@ export interface MemoryEventStoreOptions {
  * {@link d1EventStore}, or implement {@link StripeEventStore} on another store
  * with atomic conditional writes, such as a Durable Object.
  */
-export const memoryEventStore = (options: MemoryEventStoreOptions = {}): StripeEventStore => {
+export const memoryEventStore = (options: MemoryEventStoreOptions = {}): StripeEventLeaseStore => {
   const maxEntries = options.maxEntries ?? 1000
   // Map value = expiry epoch ms; insertion order lets us evict the oldest first.
   const seen = new Map<string, number>()
+  const isLive = (key: string): boolean => (seen.get(key) ?? 0) > Date.now()
+  const put = (key: string, ttlSeconds: number): void => {
+    seen.delete(key)
+    seen.set(key, Date.now() + ttlSeconds * 1000)
+    if (seen.size > maxEntries) {
+      const oldest = seen.keys().next().value
+      if (oldest !== undefined) seen.delete(oldest)
+    }
+  }
   return {
     claim: async (eventId, ttlSeconds) => {
-      const expiry = seen.get(eventId)
-      if (expiry !== undefined && expiry > Date.now()) return false
-      seen.delete(eventId)
-      seen.set(eventId, Date.now() + ttlSeconds * 1000)
-      if (seen.size > maxEntries) {
-        const oldest = seen.keys().next().value
-        if (oldest !== undefined) seen.delete(oldest)
-      }
+      if (isLive(eventId)) return false
+      put(eventId, ttlSeconds)
       return true
     },
     release: async (eventId) => {
       seen.delete(eventId)
+    },
+    start: async (eventId, leaseSeconds) => {
+      if (isLive(eventId)) return 'done'
+      if (isLive(processingKey(eventId))) return 'processing'
+      put(processingKey(eventId), leaseSeconds)
+      return 'started'
+    },
+    complete: async (eventId, ttlSeconds) => {
+      seen.delete(processingKey(eventId))
+      put(eventId, ttlSeconds)
+    },
+    abandon: async (eventId) => {
+      seen.delete(processingKey(eventId))
     },
   }
 }
@@ -96,9 +151,10 @@ export interface D1EventStoreOptions {
 const SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /**
- * Event store on Cloudflare D1. `claim` is a single upsert statement, which
- * SQLite runs atomically: it inserts the id, or takes over a row whose
- * `expires_at` has passed, and leaves a live row untouched.
+ * Event store on Cloudflare D1. `start` and `claim` are single upsert
+ * statements, which SQLite runs atomically: they insert the id, or take over a
+ * row whose `expires_at` has passed, and leave a live row untouched. An event in
+ * progress has a row of its own, `<id>:processing`.
  *
  * Create the table once (e.g. in a D1 migration):
  *
@@ -123,7 +179,7 @@ const SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
 export const d1EventStore = (
   db: D1DatabaseLike,
   options: D1EventStoreOptions = {},
-): StripeEventStore => {
+): StripeEventLeaseStore => {
   const table = options.table ?? 'stripe_events'
   if (!SQL_IDENTIFIER.test(table)) {
     throw new Error(
@@ -131,21 +187,41 @@ export const d1EventStore = (
     )
   }
   const keyPrefix = options.keyPrefix ?? 'stripe:evt:'
-  const claimSql = `INSERT INTO ${table} (id, expires_at) VALUES (?, unixepoch() + ?) ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at WHERE ${table}.expires_at <= unixepoch()`
-  const releaseSql = `DELETE FROM ${table} WHERE id = ?`
+  const insert = `INSERT INTO ${table} (id, expires_at)`
+  const upsert = 'ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at'
+  // Takes an id that is absent or expired, unless the event is done.
+  const takeSql = `${insert} SELECT ?, unixepoch() + ? WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND expires_at > unixepoch()) ${upsert} WHERE ${table}.expires_at <= unixepoch()`
+  // Changes nothing; the number of matched rows says whether the event is done.
+  const isDoneSql = `UPDATE ${table} SET expires_at = expires_at WHERE id = ? AND expires_at > unixepoch()`
+  // Records the event and expires its lease in one statement.
+  const completeSql = `${insert} VALUES (?, unixepoch() + ?), (?, 0) ${upsert}`
+  const deleteSql = `DELETE FROM ${table} WHERE id = ?`
+
+  /** Runs one statement and tells whether it matched any row. */
+  const run = async (sql: string, ...values: unknown[]): Promise<boolean> => {
+    const res = await db
+      .prepare(sql)
+      .bind(...values)
+      .run()
+    return res.meta.changes > 0
+  }
+  const doneId = (eventId: string): string => keyPrefix + eventId
+  const leaseId = (eventId: string): string => keyPrefix + processingKey(eventId)
+
   return {
-    claim: async (eventId, ttlSeconds) => {
-      const res = await db
-        .prepare(claimSql)
-        .bind(keyPrefix + eventId, ttlSeconds)
-        .run()
-      return res.meta.changes > 0
-    },
+    claim: (eventId, ttlSeconds) => run(takeSql, doneId(eventId), ttlSeconds, doneId(eventId)),
     release: async (eventId) => {
-      await db
-        .prepare(releaseSql)
-        .bind(keyPrefix + eventId)
-        .run()
+      await run(deleteSql, doneId(eventId))
+    },
+    start: async (eventId, leaseSeconds) => {
+      if (await run(takeSql, leaseId(eventId), leaseSeconds, doneId(eventId))) return 'started'
+      return (await run(isDoneSql, doneId(eventId))) ? 'done' : 'processing'
+    },
+    complete: async (eventId, ttlSeconds) => {
+      await run(completeSql, doneId(eventId), ttlSeconds, leaseId(eventId))
+    },
+    abandon: async (eventId) => {
+      await run(deleteSql, leaseId(eventId))
     },
   }
 }
