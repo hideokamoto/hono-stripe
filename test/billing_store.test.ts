@@ -114,6 +114,15 @@ const describeBillingStoreContract = (name: string, makeStore: () => BillingStor
       expect((await store.getCustomerByUserId('u1'))?.stripeCustomerId).toBe('cus_1')
     })
 
+    it('relinkCustomer leaves the subscriptions of an unlinked customer alone', async () => {
+      const store = makeStore()
+      await store.upsertCustomer(customer)
+      await store.upsertSubscription(row())
+      await store.upsertCustomer({ ...customer, stripeCustomerId: 'cus_new' })
+      await store.relinkCustomer('cus_1', 'u2')
+      expect((await store.getSubscription('sub_1'))?.userId).toBe('u1')
+    })
+
     it('customer upsert + lookup by both keys', async () => {
       const store = makeStore()
       await store.upsertCustomer(customer)
@@ -249,5 +258,36 @@ describe('sql store — pg-shaped rows (int8 arrives as string)', () => {
     expect(await store.upsertSubscription(row({ lastEventCreated: 11 }))).toBe('written')
     // Reads normalize back to numbers too.
     expect((await store.getSubscriptionsByUserId('u1'))[0]?.lastEventCreated).toBe(11)
+  })
+
+  it('interleaved relinks of one customer leave a single owner', async () => {
+    const db = new Database(':memory:')
+    db.exec(BILLING_SCHEMA_SQLITE)
+    let beforeCascade: (() => Promise<void>) | undefined
+    const store = sqlBillingStore(async (sql, params = []) => {
+      if (sql.includes('UPDATE stripe_subscriptions')) {
+        const other = beforeCascade
+        beforeCascade = undefined
+        await other?.()
+      }
+      const bound = params.map((p) => (typeof p === 'boolean' ? Number(p) : p)) as never[]
+      const stmt = db.prepare(sql)
+      if (stmt.reader) return stmt.all(...bound) as Record<string, unknown>[]
+      stmt.run(...bound)
+      return []
+    })
+    await store.upsertCustomer({
+      userId: 'u1',
+      stripeCustomerId: 'cus_1',
+      raw: null,
+      createdAt: 0,
+      updatedAt: 0,
+    })
+    await store.upsertSubscription(row())
+    // Relink to u3 runs completely between u2's customer update and cascade.
+    beforeCascade = () => store.relinkCustomer('cus_1', 'u3')
+    await store.relinkCustomer('cus_1', 'u2')
+    expect((await store.getCustomerByStripeId('cus_1'))?.userId).toBe('u3')
+    expect((await store.getSubscription('sub_1'))?.userId).toBe('u3')
   })
 })

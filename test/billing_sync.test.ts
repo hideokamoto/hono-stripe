@@ -359,6 +359,26 @@ describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
     expect((await store.getSubscription('sub_1'))?.userId).toBe('u_ref')
   })
 
+  it('re-owns a new row when the customer is relinked during the sync', async () => {
+    const store = memoryBillingStore()
+    const now = { raw: null, createdAt: 0, updatedAt: 0 }
+    await store.upsertCustomer({ userId: 'u1', stripeCustomerId: 'cus_1', ...now })
+    const upsert = store.upsertSubscription
+    store.upsertSubscription = vi.fn(upsert).mockImplementationOnce(async (row, options) => {
+      // Lands after the owner was read and before the first insert.
+      await store.relinkCustomer('cus_1', 'u2')
+      return upsert(row, options)
+    })
+    const stripe = {
+      subscriptions: { retrieve: vi.fn().mockResolvedValue(makeSub(1)) },
+    } as unknown as Stripe
+    await billingSyncHandlers({ store })['customer.subscription.created']?.(
+      makeEvent<Stripe.CustomerSubscriptionCreatedEvent>(1),
+      { get: () => stripe } as never,
+    )
+    expect((await store.getSubscription('sub_1'))?.userId).toBe('u2')
+  })
+
   it('keeps syncing a subscription whose customer was displaced', async () => {
     const store = memoryBillingStore()
     const handlers = billingSyncHandlers({ store })

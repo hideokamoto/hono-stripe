@@ -38,7 +38,7 @@ Four commands are registered in `.chunk/config.json` and run remotely via
 | Command                         | What it does                                                                                           | Needs |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------ | ----- |
 | `chunk validate spec-typecheck` | `quint typecheck` on all models                                                                        | Node  |
-| `chunk validate spec-sim`       | `quint run` all invariants, 20k samples each                                                           | Node  |
+| `chunk validate spec-sim`       | `quint run` all invariants, 20k samples each; fails on a counterexample the tables below do not list   | Node  |
 | `chunk validate spec-verify`    | `quint verify` (Apalache) all invariants, exhaustive; fails if a verdict differs from the tables below | JVM   |
 | `chunk validate spec-alloy`     | `java -jar ~/tools/alloy.jar exec spec/alloy/billing_link.als`                                         | JVM   |
 
@@ -174,16 +174,17 @@ These are obligations the implementation must satisfy:
 
 ## Implementation coverage
 
-| Design requirement                        | Implementation                                         | Test                                                                           |
-| ----------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| fetch + guard + tie-refetch sync          | `src/billing/sync.ts` (`syncSubscriptionFromApi`)      | `test/billing_sync.test.ts` (vector replay)                                    |
-| `written`/`stale`/`tie`/`conflict` upsert | `src/billing/store/sql.ts`, `store/memory.ts`          | `test/billing_store.test.ts`                                                   |
-| Tie refetch vs. concurrent write          | `syncSubscriptionFromApi` + `ifRevision`               | `test/billing_sync.test.ts`, `test/billing_store.test.ts`                      |
-| Atomic DB guard                           | `sqlBillingStore` — `ON CONFLICT DO UPDATE ... WHERE`  | `test/billing_store.test.ts` (sqlite backend)                                  |
-| Schedule coverage                         | —                                                      | `test/fixtures/sync/*.json` (Quint MBT traces via `spec/tools/itf2vector.mjs`) |
-| Idempotent mirror / retryable handlers    | event-guarded upsert                                   | vector replay + store contract                                                 |
-| Relink cascade                            | `relinkCustomer` in both adapters                      | `test/billing_store.test.ts`                                                   |
-| No orphan paid subs                       | `resolveUserIdForSubscription` + `warn`                | `test/billing_sync.test.ts`                                                    |
-| Deterministic pick                        | `pickBestSubscription` in `src/billing/entitlement.ts` | `test/billing_entitlement.test.ts`                                             |
-| Gate fairness (any-match)                 | `entitledPlans` + `requirePlanMiddleware`              | `test/billing_entitlement.test.ts`                                             |
-| userId resolution order                   | `checkout.session.completed` handler                   | `test/billing_sync.test.ts`                                                    |
+| Design requirement                        | Implementation                                          | Test                                                                           |
+| ----------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| fetch + guard + tie-refetch sync          | `src/billing/sync.ts` (`syncSubscriptionFromApi`)       | `test/billing_sync.test.ts` (vector replay)                                    |
+| `written`/`stale`/`tie`/`conflict` upsert | `src/billing/store/sql.ts`, `store/memory.ts`           | `test/billing_store.test.ts`                                                   |
+| Tie refetch vs. concurrent write          | `syncSubscriptionFromApi` + `ifRevision`                | `test/billing_sync.test.ts`, `test/billing_store.test.ts`                      |
+| Atomic DB guard                           | `sqlBillingStore` — `ON CONFLICT DO UPDATE ... WHERE`   | `test/billing_store.test.ts` (sqlite backend)                                  |
+| Schedule coverage                         | —                                                       | `test/fixtures/sync/*.json` (Quint MBT traces via `spec/tools/itf2vector.mjs`) |
+| Idempotent mirror / retryable handlers    | event-guarded upsert                                    | vector replay + store contract                                                 |
+| Relink cascade                            | `relinkCustomer` in both adapters                       | `test/billing_store.test.ts`                                                   |
+| Relink during a sync                      | `syncSubscriptionFromApi` re-reads the link after write | `test/billing_sync.test.ts`                                                    |
+| No orphan paid subs                       | `resolveUserIdForSubscription` + `warn`                 | `test/billing_sync.test.ts`                                                    |
+| Deterministic pick                        | `pickBestSubscription` in `src/billing/entitlement.ts`  | `test/billing_entitlement.test.ts`                                             |
+| Gate fairness (any-match)                 | `entitledPlans` + `requirePlanMiddleware`               | `test/billing_entitlement.test.ts`                                             |
+| userId resolution order                   | `checkout.session.completed` handler                    | `test/billing_sync.test.ts`                                                    |

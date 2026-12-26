@@ -320,6 +320,21 @@ describe('mergeWebhookHandlers', () => {
     expect(await res.text()).toBe('first')
   })
 
+  it.each([
+    [200, 503],
+    [503, 200],
+  ])('lets a failure response win and releases the claim (%i then %i)', async (first, second) => {
+    const merged = mergeWebhookHandlers(
+      { 'payment_intent.succeeded': () => new Response(null, { status: first }) },
+      { 'payment_intent.succeeded': () => new Response(null, { status: second }) },
+    )
+    const release = vi.fn(async () => {})
+    const app = buildApp({ on: merged, dedupe: { claim: async () => true, release } })
+    const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
+    expect(res.status).toBe(503)
+    expect(release).toHaveBeenCalledOnce()
+  })
+
   it('keeps distinct event keys from each map', async () => {
     const seen: string[] = []
     const merged = mergeWebhookHandlers(

@@ -7,7 +7,7 @@
     },
     {
       "name": "spec-sim",
-      "run": "for i in convPayloadAtomic convFetchLwwAtomic convFetchGuardAtomic convFetchTieAtomic convPayloadKv convFetchGuardKv convFetchTieKv neverAhead; do echo ===$i; quint run spec/quint/billing_sync_2ev.qnt --invariant=$i --max-steps=12 --max-samples=20000 2>&1 | grep -E 'violation|No violation'; done; for i in convForce convCas; do echo ===$i; quint run spec/quint/billing_refetch.qnt --invariant=$i --max-steps=20 --max-samples=20000 2>&1 | grep -E 'violation|No violation'; done",
+      "run": "spec/tools/verify.sh sim",
       "remote": true
     },
     {
