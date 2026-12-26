@@ -1,11 +1,11 @@
 import { type Context, Hono } from 'hono'
-import type Stripe from 'stripe'
+import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { memoryEventStore } from '../src/dedupe'
 import { __resetCaches } from '../src/runtime'
 import { createTestEvent, createWebhookRequest } from '../src/testing'
 import type { StripeEnv } from '../src/types'
-import { type StripeEventType, stripeWebhook } from '../src/webhooks'
+import { mergeWebhookHandlers, type StripeEventType, stripeWebhook } from '../src/webhooks'
 
 const WEBHOOK_SECRET = 'whsec_test_signing_secret'
 const API_KEY = 'sk_test_123'
@@ -168,6 +168,19 @@ describe('stripeWebhook', () => {
     expect(handler).toHaveBeenCalledTimes(1)
     expect(bodies).toContainEqual({ received: true })
     expect(bodies).toContainEqual({ received: true, duplicate: true })
+  })
+
+  it('gives handlers a Stripe client without stripeMiddleware', async () => {
+    const handler = vi.fn((_e: unknown, c: Context) => {
+      expect(c.get('stripe')).toBeInstanceOf(Stripe)
+    })
+    const res = await postEvent(
+      buildApp({ on: { 'payment_intent.succeeded': handler } }),
+      'payment_intent.succeeded',
+      { id: 'pi_1' },
+    )
+    expect(res.status).toBe(200)
+    expect(handler).toHaveBeenCalledOnce()
   })
 
   it('releases the claim when the handler returns a non-2xx Response', async () => {
@@ -397,5 +410,76 @@ describe('stripeWebhook', () => {
     expect(res.status).toBe(200)
     expect(constructEventAsync).toHaveBeenCalledTimes(1)
     expect(handler).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('mergeWebhookHandlers', () => {
+  it('runs handlers for the same event key in order and uses the first response', async () => {
+    const order: string[] = []
+    const merged = mergeWebhookHandlers(
+      {
+        'payment_intent.succeeded': async () => {
+          order.push('a')
+        },
+      },
+      {
+        'payment_intent.succeeded': async () => {
+          order.push('b')
+          return new Response('custom')
+        },
+      },
+    )
+    const app = buildApp({ on: merged })
+    const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
+    expect(order).toEqual(['a', 'b'])
+    expect(await res.text()).toBe('custom')
+  })
+
+  it('runs later handlers even when an earlier one returned a response', async () => {
+    const fulfill = vi.fn()
+    const merged = mergeWebhookHandlers(
+      { 'payment_intent.succeeded': () => new Response('first') },
+      { 'payment_intent.succeeded': fulfill },
+    )
+    const res = await postEvent(buildApp({ on: merged }), 'payment_intent.succeeded', {
+      id: 'pi_1',
+    })
+    expect(fulfill).toHaveBeenCalledOnce()
+    expect(await res.text()).toBe('first')
+  })
+
+  it.each([
+    [200, 503],
+    [503, 200],
+  ])('lets a failure response win and releases the claim (%i then %i)', async (first, second) => {
+    const merged = mergeWebhookHandlers(
+      { 'payment_intent.succeeded': () => new Response(null, { status: first }) },
+      { 'payment_intent.succeeded': () => new Response(null, { status: second }) },
+    )
+    const release = vi.fn(async () => {})
+    const app = buildApp({ on: merged, dedupe: { claim: async () => true, release } })
+    const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
+    expect(res.status).toBe(503)
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('keeps distinct event keys from each map', async () => {
+    const seen: string[] = []
+    const merged = mergeWebhookHandlers(
+      {
+        'payment_intent.succeeded': () => {
+          seen.push('pi')
+        },
+      },
+      {
+        'customer.updated': () => {
+          seen.push('cus')
+        },
+      },
+    )
+    const app = buildApp({ on: merged })
+    await postEvent(app, 'customer.updated', { id: 'cus_1' })
+    await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
+    expect(seen).toEqual(['cus', 'pi'])
   })
 })
