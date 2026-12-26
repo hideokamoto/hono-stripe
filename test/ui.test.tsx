@@ -147,6 +147,14 @@ describe('StripePaymentForm endpoint bootstrap', () => {
     expect(fetch.mock.calls[0]![1]!.body).toBe(JSON.stringify(body))
   })
 
+  it('renders an SSR Checkout Session secret as the checkout attribute', async () => {
+    const html = await render(
+      <StripePaymentForm clientSecret="cs_1_secret_abc" intent="checkout" />,
+    )
+    expect(html).toContain('checkout-session-client-secret="cs_1_secret_abc"')
+    expect(html).not.toContain('intent-client-secret=')
+  })
+
   it('renders a hidden alert in endpoint mode only', async () => {
     const endpointHtml = await render(<StripePaymentForm id="form" endpoint="/api/pi" />)
     const ssrHtml = await render(<StripePaymentForm id="form" clientSecret="pi_1_secret_abc" />)

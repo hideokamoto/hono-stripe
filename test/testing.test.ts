@@ -19,6 +19,14 @@ describe('signStripePayload', () => {
     expect(event.id).toBe('evt_1')
   })
 
+  it('stamps the current time in Unix seconds by default', async () => {
+    const before = Math.floor(Date.now() / 1000)
+    const header = await signStripePayload('{}', SECRET)
+    const timestamp = Number(/^t=(\d+),/.exec(header)![1])
+    expect(timestamp).toBeGreaterThanOrEqual(before)
+    expect(timestamp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000))
+  })
+
   it('respects an explicit timestamp (old timestamps fail tolerance)', async () => {
     const payload = '{}'
     const old = Math.floor(Date.now() / 1000) - 3600
@@ -68,6 +76,7 @@ describe('createWebhookRequest', () => {
     )
 
     expect(req.method).toBe('POST')
+    expect(req.headers.get('content-type')).toBe('application/json')
     expect(req.headers.get('stripe-signature')).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/)
 
     const event = await stripe.webhooks.constructEventAsync(

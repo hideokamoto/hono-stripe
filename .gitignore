@@ -5,5 +5,9 @@ dist/
 .env
 .wrangler/
 .astro/
+# Mutation testing
+.mutator/
+.stryker-tmp/
+reports/
 # TypeDoc-generated API pages (rebuilt on every docs build)
 docs/src/content/docs/api/
