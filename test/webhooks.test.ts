@@ -13,6 +13,7 @@ const API_KEY = 'sk_test_123'
 beforeEach(() => __resetCaches())
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   delete process.env.STRIPE_WEBHOOK_SECRET
 })
 
@@ -194,6 +195,120 @@ describe('stripeWebhook', () => {
     const dup = await postEvent(app, 'customer.updated', { id: 'cus_1' }, 'evt_ok')
     expect(await dup.json()).toEqual({ received: true, duplicate: true })
     expect(onUnhandled).toHaveBeenCalledTimes(1)
+  })
+
+  it('claims ids for 3 days by default, or for dedupeTtlSeconds', async () => {
+    const claim = vi.fn(async () => true)
+    const dedupe = { claim, release: async () => {} }
+
+    await postEvent(buildApp({ dedupe }), 'customer.updated', { id: 'cus_1' }, 'evt_ttl')
+    await postEvent(
+      buildApp({ dedupe, dedupeTtlSeconds: 60 }),
+      'customer.updated',
+      { id: 'cus_1' },
+      'evt_ttl',
+    )
+
+    expect(claim.mock.calls).toEqual([
+      ['evt_ttl', 259_200],
+      ['evt_ttl', 60],
+    ])
+  })
+
+  it('surfaces the handler error even when releasing the claim fails', async () => {
+    const release = vi.fn().mockRejectedValue(new Error('store down'))
+    const app = buildApp({
+      dedupe: { claim: async () => true, release },
+      on: {
+        'payment_intent.succeeded': () => {
+          throw new Error('boom')
+        },
+      },
+    })
+    app.onError((err, c) => c.text(err.message, 500))
+
+    const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_rel')
+
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe('boom')
+    expect(release).toHaveBeenCalledWith('evt_rel')
+  })
+
+  it('does not run the handler when the store cannot claim', async () => {
+    const handler = vi.fn()
+    const app = buildApp({
+      dedupe: { claim: vi.fn().mockRejectedValue(new Error('store down')), release: vi.fn() },
+      on: { 'payment_intent.succeeded': handler },
+    })
+    app.onError((err, c) => c.text(err.message, 500))
+
+    const res = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' })
+
+    expect(res.status).toBe(500)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('rejects a body that was changed after signing', async () => {
+    const handler = vi.fn()
+    const app = buildApp({ on: { 'payment_intent.succeeded': handler } })
+    const signed = await createWebhookRequest(
+      createTestEvent('payment_intent.succeeded', { id: 'pi_1', amount: 100 }),
+      { secret: WEBHOOK_SECRET },
+    )
+    const body = (await signed.text()).replace('"amount":100', '"amount":999')
+
+    const res = await app.request('/webhook', { method: 'POST', headers: signed.headers, body })
+
+    expect(res.status).toBe(400)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('rejects signatures older than 300 seconds unless tolerance allows them', async () => {
+    const handler = vi.fn()
+    const on = { 'payment_intent.succeeded': handler }
+    const tenMinutesOld = () =>
+      createWebhookRequest(createTestEvent('payment_intent.succeeded', { id: 'pi_1' }), {
+        secret: WEBHOOK_SECRET,
+        timestamp: Math.floor(Date.now() / 1000) - 600,
+      })
+
+    const rejected = await buildApp({ on }).request(await tenMinutesOld())
+    expect(rejected.status).toBe(400)
+    expect(handler).not.toHaveBeenCalled()
+
+    const accepted = await buildApp({ on, tolerance: 3600 }).request(await tenMinutesOld())
+    expect(accepted.status).toBe(200)
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the signature from signatureHeader when set', async () => {
+    const app = buildApp({ signatureHeader: 'x-forwarded-stripe-signature' })
+    const signed = await createWebhookRequest(createTestEvent('customer.updated', {}), {
+      secret: WEBHOOK_SECRET,
+    })
+    const body = await signed.text()
+    const signature = signed.headers.get('stripe-signature')!
+    const post = (header: string) =>
+      app.request('/webhook', { method: 'POST', headers: { [header]: signature }, body })
+
+    expect((await post('x-forwarded-stripe-signature')).status).toBe(200)
+    expect((await post('stripe-signature')).status).toBe(400)
+  })
+
+  it('reads the webhook secret from webhookSecretVar, and names it when it is missing', async () => {
+    const app = new Hono().post(
+      '/webhook',
+      stripeWebhook({ apiKey: API_KEY, webhookSecretVar: 'BILLING_WEBHOOK_SECRET', on: {} }),
+    )
+    app.onError((err, c) => c.text(err.message, 500))
+
+    const missing = await postEvent(app, 'customer.updated', { id: 'cus_1' })
+    expect(missing.status).toBe(500)
+    expect(await missing.text()).toContain('"BILLING_WEBHOOK_SECRET"')
+
+    vi.stubEnv('BILLING_WEBHOOK_SECRET', WEBHOOK_SECRET)
+    const res = await postEvent(app, 'customer.updated', { id: 'cus_1' })
+    expect(res.status).toBe(200)
   })
 
   it('reads the webhook secret from process.env when secret is omitted', async () => {
