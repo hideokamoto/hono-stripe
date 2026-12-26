@@ -1,7 +1,7 @@
 import type { Context, Env, MiddlewareHandler } from 'hono'
 import type Stripe from 'stripe'
 import { requireEnvValue } from './context'
-import type { StripeEventLeaseStore, StripeEventStore } from './dedupe'
+import type { StripeEventLeaseStore, StripeEventStart, StripeEventStore } from './dedupe'
 import type { VerifyStripeSignatureOptions } from './webhook'
 import { constructVerifiedEvent, resolveStripeClient, verifyStripeSignature } from './webhook'
 
@@ -134,35 +134,52 @@ const withRetry = async (write: () => Promise<void>): Promise<void> => {
   return write()
 }
 
-type Leases = Omit<StripeEventLeaseStore, keyof StripeEventStore>
+interface Leases {
+  start(eventId: string): Promise<StripeEventStart>
+  complete(eventId: string): Promise<void>
+  abandon(eventId: string): Promise<void>
+}
 
 /**
- * Give a store without leases the lease methods. Its claim lasts for the whole
- * `ttlSeconds`, so a claim that stays makes Stripe's retry look like a duplicate
- * and drops the event. That is why its release is retried; a lease store's
- * `abandon` is not, because a second one could end the next delivery's lease.
+ * The lease methods for one delivery, on either kind of store.
+ *
+ * A failed delivery must not end the lease of the one that came next. So
+ * `abandon` is skipped once this delivery's own lease has expired, and never
+ * retried: the first attempt may have taken effect.
+ *
+ * A store without leases holds its claim for the whole `ttlSeconds`, and a claim
+ * that stays makes Stripe's retry look like a duplicate, which drops the event.
+ * That is the worse failure, so its release is retried.
  */
-const asLeases = (store: StripeEventStore, ttlSeconds: number): Leases =>
-  'start' in store && 'complete' in store && 'abandon' in store
-    ? (store as StripeEventLeaseStore)
-    : {
-        start: async (eventId) => ((await store.claim(eventId, ttlSeconds)) ? 'started' : 'done'),
-        complete: async () => {},
-        abandon: (eventId) => withRetry(() => store.release(eventId)),
-      }
+const asLeases = (
+  store: StripeEventStore | StripeEventLeaseStore,
+  ttlSeconds: number,
+  leaseSeconds: number,
+): Leases => {
+  if ('start' in store && 'complete' in store && 'abandon' in store) {
+    const leaseEnd = Date.now() + leaseSeconds * 1000
+    return {
+      start: (eventId) => store.start(eventId, leaseSeconds),
+      complete: (eventId) => store.complete(eventId, ttlSeconds),
+      abandon: async (eventId) => {
+        if (Date.now() < leaseEnd) await store.abandon(eventId)
+      },
+    }
+  }
+  return {
+    start: async (eventId) => ((await store.claim(eventId, ttlSeconds)) ? 'started' : 'done'),
+    complete: async () => {},
+    abandon: (eventId) => withRetry(() => store.release(eventId)),
+  }
+}
 
 /**
  * Record how the handler ended. Never throws: the response must report the
  * handler's own outcome.
  */
-const endDelivery = async (
-  store: Leases,
-  eventId: string,
-  ttlSeconds: number,
-  succeeded: boolean,
-): Promise<void> => {
+const endDelivery = async (store: Leases, eventId: string, succeeded: boolean): Promise<void> => {
   try {
-    if (succeeded) await withRetry(() => store.complete(eventId, ttlSeconds))
+    if (succeeded) await withRetry(() => store.complete(eventId))
     else await store.abandon(eventId)
   } catch (err) {
     console.error(
@@ -235,13 +252,15 @@ export const stripeWebhook = <E extends Env = DefaultEnv>(
     })
 
     const dedupe = typeof options.dedupe === 'function' ? options.dedupe(c) : options.dedupe
-    const ttl = options.dedupeTtlSeconds ?? DEFAULT_DEDUPE_TTL_SECONDS
-    const store = dedupe && asLeases(dedupe, ttl)
-    if (store) {
-      const start = await store.start(
-        event.id,
+    const store =
+      dedupe &&
+      asLeases(
+        dedupe,
+        options.dedupeTtlSeconds ?? DEFAULT_DEDUPE_TTL_SECONDS,
         options.dedupeLeaseSeconds ?? DEFAULT_DEDUPE_LEASE_SECONDS,
       )
+    if (store) {
+      const start = await store.start(event.id)
       if (start === 'done') return c.json({ received: true, duplicate: true })
       // Not a 2xx: the running delivery may still fail, and Stripe must retry then.
       if (start === 'processing') return c.json({ received: false, processing: true }, 409)
@@ -255,13 +274,13 @@ export const stripeWebhook = <E extends Env = DefaultEnv>(
       const handler = options.on[event.type] as StripeWebhookHandler<Stripe.Event, E> | undefined
       result = handler ? await handler(event, c) : await options.onUnhandled?.(event, c)
     } catch (err) {
-      if (store) await endDelivery(store, event.id, ttl, false)
+      if (store) await endDelivery(store, event.id, false)
       throw err
     }
 
     // A non-2xx response makes Stripe retry, so the event must stay re-runnable.
     const succeeded = !(result instanceof Response) || result.ok
-    if (store) await endDelivery(store, event.id, ttl, succeeded)
+    if (store) await endDelivery(store, event.id, succeeded)
     return result instanceof Response ? result : c.json({ received: true })
   }
 }

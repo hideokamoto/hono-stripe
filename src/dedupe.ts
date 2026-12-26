@@ -69,8 +69,8 @@ export interface StripeEventLeaseStore extends StripeEventStore {
    */
   complete(eventId: string, ttlSeconds: number): Promise<void>
   /**
-   * End the lease after the handler failed. Never called again if it rejects:
-   * by then another delivery may hold the lease.
+   * End the lease after the handler failed. Not called once the lease has
+   * expired, nor again if it rejects: by then another delivery may hold it.
    */
   abandon(eventId: string): Promise<void>
 }

@@ -284,6 +284,46 @@ describe('stripeWebhook', () => {
       expect(handler).toHaveBeenCalledTimes(2)
     })
 
+    it('leaves the next delivery alone when the handler fails after its lease expired', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const store = memoryEventStore()
+        const handler = failOnce()
+        const abandon = vi.spyOn(store, 'abandon')
+        const deliver = appWith(store, () => {
+          // The first run outlives its lease, and another delivery takes over.
+          if (handler.mock.calls.length === 0) {
+            vi.advanceTimersByTime(600_000)
+            void store.start('evt_1', 600)
+          }
+          handler()
+        })
+
+        expect((await deliver()).status).toBe(500)
+        expect(abandon).not.toHaveBeenCalled()
+        expect((await deliver()).status).toBe(409)
+        expect(handler).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('ends the lease when the handler fails just before it expires', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const handler = failOnce()
+        const deliver = appWith(memoryEventStore(), () => {
+          if (handler.mock.calls.length === 0) vi.advanceTimersByTime(599_000)
+          handler()
+        })
+
+        expect((await deliver()).status).toBe(500)
+        expect(await (await deliver()).json()).toEqual({ received: true })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('tries again to record a processed event', async () => {
       const store = memoryEventStore()
       const { complete } = store
