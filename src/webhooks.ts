@@ -101,6 +101,34 @@ export interface StripeWebhookOptions<E extends Env = DefaultEnv>
   dedupeTtlSeconds?: number
 }
 
+// Waits between release attempts. Kept short: Stripe is waiting for the response.
+const RELEASE_RETRY_DELAYS_MS = [100, 400]
+
+/**
+ * Release a claim after the handler failed. A claim that stays makes Stripe's
+ * retry look like a duplicate, which drops the event, so transient store errors
+ * are retried and the last one is logged. Never throws: the handler's own
+ * failure is what the response must report.
+ */
+const releaseClaim = async (store: StripeEventStore, eventId: string): Promise<void> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await store.release(eventId)
+      return
+    } catch (err) {
+      const delay = RELEASE_RETRY_DELAYS_MS[attempt]
+      if (delay === undefined) {
+        console.error(
+          `hono-stripe: could not release the dedupe claim on ${eventId}. Its retries are acknowledged as duplicates until the claim is deleted or expires.`,
+          err,
+        )
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+}
+
 const resolveWebhookSecret = async <E extends Env>(
   c: Context<E>,
   options: StripeWebhookOptions<E>,
@@ -168,12 +196,6 @@ export const stripeWebhook = <E extends Env = DefaultEnv>(
       return c.json({ received: true, duplicate: true })
     }
 
-    // Release the claim on any failure so Stripe's retry can run the handler
-    // again. A failing release must not mask the original error.
-    const releaseQuietly = async () => {
-      if (store) await store.release(event.id).catch(() => {})
-    }
-
     let result: void | Response
     try {
       // The handler map is typed per event literal; at the dispatch site the
@@ -182,12 +204,12 @@ export const stripeWebhook = <E extends Env = DefaultEnv>(
       const handler = options.on[event.type] as StripeWebhookHandler<Stripe.Event, E> | undefined
       result = handler ? await handler(event, c) : await options.onUnhandled?.(event, c)
     } catch (err) {
-      await releaseQuietly()
+      if (store) await releaseClaim(store, event.id)
       throw err
     }
 
     // A non-2xx response makes Stripe retry, so the event must stay re-runnable.
-    if (result instanceof Response && !result.ok) await releaseQuietly()
+    if (store && result instanceof Response && !result.ok) await releaseClaim(store, event.id)
     return result instanceof Response ? result : c.json({ received: true })
   }
 }

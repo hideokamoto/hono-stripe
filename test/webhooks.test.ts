@@ -12,6 +12,7 @@ const API_KEY = 'sk_test_123'
 
 beforeEach(() => __resetCaches())
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   delete process.env.STRIPE_WEBHOOK_SECRET
@@ -215,8 +216,42 @@ describe('stripeWebhook', () => {
     ])
   })
 
-  it('surfaces the handler error even when releasing the claim fails', async () => {
+  it.each([
+    ['throws', 500],
+    ['returns a non-2xx Response', 503],
+  ])(
+    'runs again on the retry when the handler %s and the first releases fail',
+    async (how, status) => {
+      const store = memoryEventStore()
+      const release = vi
+        .fn(store.release)
+        .mockRejectedValueOnce(new Error('Network connection lost.'))
+        .mockImplementationOnce(() => {
+          throw new Error('Network connection lost.')
+        })
+      const handler = vi.fn((_e: unknown, _c: Context): void | Response => {})
+      handler.mockImplementationOnce((_e, c) => {
+        if (how === 'throws') throw new Error('boom')
+        return c.json({ error: 'later' }, 503)
+      })
+      const app = buildApp({
+        dedupe: { claim: store.claim, release },
+        on: { 'payment_intent.succeeded': handler },
+      })
+      app.onError((err, c) => c.text(err.message, 500))
+
+      const first = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_flaky')
+      const retry = await postEvent(app, 'payment_intent.succeeded', { id: 'pi_1' }, 'evt_flaky')
+
+      expect(first.status).toBe(status)
+      expect(await retry.json()).toEqual({ received: true })
+      expect(handler).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it('surfaces the handler error, and logs the event id, when the claim cannot be released', async () => {
     const release = vi.fn().mockRejectedValue(new Error('store down'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const app = buildApp({
       dedupe: { claim: async () => true, release },
       on: {
@@ -231,7 +266,11 @@ describe('stripeWebhook', () => {
 
     expect(res.status).toBe(500)
     expect(await res.text()).toBe('boom')
-    expect(release).toHaveBeenCalledWith('evt_rel')
+    expect(release.mock.calls).toEqual([['evt_rel'], ['evt_rel'], ['evt_rel']])
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('evt_rel'),
+      new Error('store down'),
+    )
   })
 
   it('does not run the handler when the store cannot claim', async () => {
@@ -302,6 +341,7 @@ describe('stripeWebhook', () => {
     )
     app.onError((err, c) => c.text(err.message, 500))
 
+    vi.stubEnv('BILLING_WEBHOOK_SECRET', '')
     const missing = await postEvent(app, 'customer.updated', { id: 'cus_1' })
     expect(missing.status).toBe(500)
     expect(await missing.text()).toContain('"BILLING_WEBHOOK_SECRET"')

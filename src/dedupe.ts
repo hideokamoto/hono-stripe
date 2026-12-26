@@ -20,10 +20,10 @@
  * Object, a unique-key `INSERT`, …). Eventually consistent stores such as
  * Workers KV cannot provide this and are NOT suitable.
  *
- * `claim`/`release` errors are NOT swallowed by the router — a `claim` error
- * propagates as a 500 so Stripe retries the delivery (fail-closed). A store
- * that silently drops errors would double-process events, which is the worse
- * failure mode for payments.
+ * Both methods must reject when they fail. A `claim` error propagates as a 500
+ * so Stripe retries the delivery (fail-closed); a store that silently drops it
+ * would double-process events, which is the worse failure mode for payments. A
+ * `release` error is retried twice, then logged with the event id.
  */
 export interface StripeEventStore {
   /**
@@ -34,7 +34,7 @@ export interface StripeEventStore {
   claim(eventId: string, ttlSeconds: number): Promise<boolean>
   /**
    * Release a claim after the handler failed, so Stripe's retry can run it
-   * again.
+   * again. Called again if it rejects, so releasing twice must be harmless.
    */
   release(eventId: string): Promise<void>
 }

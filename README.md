@@ -155,7 +155,7 @@ handlers, `secret` and `dedupe`. TypeScript does not infer it from
 - A handler may `return c.json(...)` / `Response` (sent verbatim) or return
   nothing (`200 { received: true }`).
 - A handler that throws surfaces as a `500` via Hono's error handling, so
-  Stripe retries — and since dedupe records only after a successful handler,
+  Stripe retries — and since the dedupe claim is released when a handler fails,
   retries are processed normally.
 - `verifyStripeSignature(c, { secret })` remains available from
   `hono-stripe/webhook` as the bare primitive if you want a `switch` instead

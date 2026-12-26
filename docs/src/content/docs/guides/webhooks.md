@@ -89,7 +89,14 @@ interface StripeEventStore {
 deliveries of the same event, exactly one gets `true`. The others are
 acknowledged as `duplicate` without running the handler. If the handler throws
 or returns a non-2xx response, the router calls `release` so Stripe's retry can
-claim it again.
+claim it again. A failing `release` is retried twice, so releasing twice must be
+harmless.
+
+If the store stays down, the claim remains and the router logs the event id
+with `console.error`. Stripe's retries of that event are then acknowledged as
+duplicates without running the handler, until you delete the claim or
+`dedupeTtlSeconds` expires. Delete the claim, then resend the event from the
+Stripe Dashboard.
 
 :::caution
 Workers KV is eventually consistent and has no conditional write, so it cannot
