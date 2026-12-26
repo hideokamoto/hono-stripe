@@ -227,6 +227,14 @@ describe('multi-subscription entitlement', () => {
     expect(state.entitledPlans.sort()).toEqual(['basic', 'pro'])
   })
 
+  it('entitledPlans covers every plan one subscription has a price of', async () => {
+    const store = memoryBillingStore()
+    await store.upsertSubscription(row({ priceIds: ['price_team', 'price_pro'] }))
+    const state = await getBillingState(store, 'u1', { pro: 'price_pro', team: 'price_team' })
+    expect(state.plan).toBe('pro')
+    expect(state.entitledPlans).toEqual(['pro', 'team'])
+  })
+
   it('entitledPlans excludes non-entitled statuses and honors allowedStatuses', async () => {
     const store = memoryBillingStore()
     await store.upsertSubscription(row({ id: 's1', priceIds: ['price_pro'], status: 'past_due' }))
@@ -306,6 +314,17 @@ describe('billing middleware', () => {
     expect((await app.request('/pro/x')).status).toBe(200)
     // 1 getSubs + 1 getCustomer for the whole request — not 4.
     expect(reads()).toBe(2)
+  })
+
+  it('does not reuse the state another factory computed for another user', async () => {
+    const store = memoryBillingStore()
+    await store.upsertSubscription(row({ priceIds: ['price_pro'] }))
+    const plans = { pro: 'price_pro' }
+    const a = stripeBilling({ store, plans, user: () => 'u1' })
+    const b = stripeBilling({ store, plans, user: () => 'u2' })
+    const app = new Hono()
+    app.get('/x', a.middleware(), b.requirePlan('pro'), (c) => c.text('ok'))
+    expect((await app.request('/x')).status).toBe(403)
   })
 
   it('custom allowedStatuses bypass the cached state and recompute', async () => {

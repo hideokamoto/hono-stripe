@@ -21,10 +21,10 @@ const runBootstrap = async (
   html: string,
   fetch: typeof globalThis.fetch,
   whenDefined: (name: string) => Promise<unknown> = async () => undefined,
+  initStripeWithCheckoutSession = vi.fn(async () => {}),
 ) => {
   const start = html.indexOf('const form = ')
   const script = html.slice(start, html.indexOf('</script>', start))
-  const initStripeWithCheckoutSession = vi.fn(async () => {})
   const nodes: Record<string, Node> = {
     form: Object.create({ initStripeWithCheckoutSession }) as Node,
     'form-error': { hidden: true },
@@ -272,11 +272,15 @@ describe('StripePaymentForm intent="checkout"', () => {
       <StripePaymentForm id="form" intent="checkout" clientSecret="cs_1" publishableKey="pk_1" />,
     )
 
-    const running = runBootstrap(html, vi.fn<typeof globalThis.fetch>(), whenDefined)
+    const init = vi.fn(async () => {})
+    const running = runBootstrap(html, vi.fn<typeof globalThis.fetch>(), whenDefined, init)
     await vi.waitFor(() => expect(whenDefined).toHaveBeenCalledWith('stripe-payment-element'))
+    // Let a script that did not wait reach the call.
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(init).not.toHaveBeenCalled()
     define()
-    const { initStripeWithCheckoutSession } = await running
+    await running
 
-    expect(initStripeWithCheckoutSession).toHaveBeenCalledOnce()
+    expect(init).toHaveBeenCalledOnce()
   })
 })

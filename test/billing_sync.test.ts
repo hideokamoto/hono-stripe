@@ -379,6 +379,44 @@ describe('sync engine — userId rules (spec/alloy/billing_link.als)', () => {
     expect((await store.getSubscription('sub_1'))?.userId).toBe('u2')
   })
 
+  it('keeps the stored owner over subscription metadata once the customer is unlinked', async () => {
+    const store = memoryBillingStore()
+    await store.upsertSubscription(mapSubscription(makeSub(1), 'u_ref', 1))
+    const stripe = {
+      subscriptions: { retrieve: vi.fn().mockResolvedValue(makeSub(2)) },
+    } as unknown as Stripe
+    await billingSyncHandlers({ store })['customer.subscription.updated']?.(
+      { ...makeEvent<Stripe.CustomerSubscriptionUpdatedEvent>(2), created: 2 },
+      { get: () => stripe } as never,
+    )
+    expect(await store.getSubscription('sub_1')).toMatchObject({
+      userId: 'u_ref',
+      lastEventCreated: 2,
+    })
+  })
+
+  it('fetches the remaining items of a subscription with more than one page', async () => {
+    const store = memoryBillingStore()
+    const sub = makeSub(1)
+    const items = ['price_a', 'price_pro'].map((id) => ({ id: `si_${id}`, price: { id } }))
+    const list = vi.fn(() => ({ autoPagingToArray: async () => items }))
+    const stripe = {
+      subscriptions: {
+        retrieve: vi.fn().mockResolvedValue({
+          ...sub,
+          items: { ...sub.items, data: items.slice(0, 1), has_more: true },
+        }),
+      },
+      subscriptionItems: { list },
+    } as unknown as Stripe
+    await billingSyncHandlers({ store })['customer.subscription.created']?.(
+      makeEvent<Stripe.CustomerSubscriptionCreatedEvent>(1),
+      { get: () => stripe } as never,
+    )
+    expect(list).toHaveBeenCalledWith({ subscription: 'sub_1', limit: 100 })
+    expect((await store.getSubscription('sub_1'))?.priceIds).toEqual(['price_a', 'price_pro'])
+  })
+
   it('keeps syncing a subscription whose customer was displaced', async () => {
     const store = memoryBillingStore()
     const handlers = billingSyncHandlers({ store })

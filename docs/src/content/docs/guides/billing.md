@@ -114,6 +114,7 @@ const app = new Hono<{ Bindings: Bindings } & StripeEnv & BillingEnv>()
 app.use('/pro/*', billing.middleware())
 app.get('/pro/data', billing.requirePlan(['pro', 'team']), (c) => {
   const { subscription, currentPeriodEnd } = c.var.billing // typed BillingState
+  return c.json({ status: subscription?.status, currentPeriodEnd })
 })
 ```
 
