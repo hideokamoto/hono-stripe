@@ -114,10 +114,10 @@ interface StripeEventLeaseStore extends StripeEventStore {
 }
 ```
 
-| `start` returns | Meaning                              | Response                           |
-| --------------- | ------------------------------------ | ---------------------------------- |
-| `'started'`     | This delivery runs the handler       | The handler's                      |
-| `'processing'`  | Another delivery is running it       | `409`, so Stripe retries later     |
+| `start` returns | Meaning                              | Response                            |
+| --------------- | ------------------------------------ | ----------------------------------- |
+| `'started'`     | This delivery runs the handler       | The handler's                       |
+| `'processing'`  | Another delivery is running it       | `409`, so Stripe retries later      |
 | `'done'`        | The event was processed successfully | `200 { received, duplicate: true }` |
 
 The router calls `complete` after the handler succeeds and `abandon` after it
@@ -135,10 +135,10 @@ writes, Redis `SET NX`). Keep handlers idempotent as a second line of defense: a
 crash after the handler's side effects still leads to a second run.
 :::
 
-| Store                        | Use for                                                                          |
-| ---------------------------- | -------------------------------------------------------------------------------- |
-| `d1EventStore(db, options?)` | Cloudflare D1 (production on Workers)                                            |
-| `memoryEventStore()`         | Dev, tests, single-process Node                                                  |
+| Store                        | Use for                                                                            |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| `d1EventStore(db, options?)` | Cloudflare D1 (production on Workers)                                              |
+| `memoryEventStore()`         | Dev, tests, single-process Node                                                    |
 | Your own                     | Durable Objects, DynamoDB, Postgres, Redis… implement the methods above atomically |
 
 On Workers, env bindings only exist at request time — pass a factory:
