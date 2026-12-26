@@ -60,6 +60,45 @@ export type StripeWebhookHandlers<E extends Env = DefaultEnv> = {
   [K in StripeEventType]?: StripeWebhookHandler<TypedStripeEvent<K>, E>
 }
 
+/**
+ * Combine per-event-type handler maps, preserving every handler. When the
+ * same event type appears in multiple maps, they all run in argument order —
+ * also after one returned a `Response`. The first non-2xx response wins, so
+ * Stripe retries a failure in any handler; otherwise the first response is
+ * used. A handler that throws stops the chain. Useful for
+ * layering `billing.handlers` under your own:
+ *
+ * @example
+ * ```ts
+ * stripeWebhook({
+ *   on: mergeWebhookHandlers(billing.handlers, {
+ *     'checkout.session.completed': fulfill,
+ *   }),
+ * })
+ * ```
+ */
+export const mergeWebhookHandlers = <E extends Env = DefaultEnv>(
+  ...maps: StripeWebhookHandlers<E>[]
+): StripeWebhookHandlers<E> => {
+  const merged: Record<string, StripeWebhookHandler<Stripe.Event, E> | undefined> = {}
+  for (const map of maps) {
+    for (const [key, handler] of Object.entries(map)) {
+      const prev = merged[key]
+      // Same narrowing caveat as the dispatch site: handlers are keyed by
+      // event-type literal, so the merged slot holds a narrowed handler.
+      const next = handler as StripeWebhookHandler<Stripe.Event, E> | undefined
+      merged[key] = prev
+        ? async (event, c) => {
+            const first = await prev(event, c)
+            const second = await next?.(event, c)
+            return first?.ok !== false && second?.ok === false ? second : (first ?? second)
+          }
+        : next
+    }
+  }
+  return merged as StripeWebhookHandlers<E>
+}
+
 export interface StripeWebhookOptions<E extends Env = DefaultEnv>
   extends Omit<VerifyStripeSignatureOptions, 'secret'> {
   /**
@@ -156,6 +195,8 @@ export const stripeWebhook = <E extends Env = DefaultEnv>(
   return async (c) => {
     const secret = await resolveWebhookSecret(c, options)
     const stripe = resolveStripeClient(c, options)
+    // Handlers such as `billing.handlers` read the client from the context.
+    ;(c as Context).set('stripe', stripe)
     const event = await constructVerifiedEvent(stripe, c, {
       secret,
       signatureHeader: options.signatureHeader,
