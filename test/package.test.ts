@@ -11,9 +11,7 @@ describe('package.json engines', () => {
     expect(typeof pkg.engines?.node).toBe('string')
   })
 
-  it('requires Node >= 20', () => {
-    const node = pkg.engines?.node
-    expect(node).toBeTypeOf('string')
-    expect(node).toMatch(/>=\s*20/)
+  it('supports only Node.js release lines that are not end-of-life', () => {
+    expect(pkg.engines?.node).toBe('^22.0.0 || ^24.0.0 || >=26.0.0')
   })
 })
