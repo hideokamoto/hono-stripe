@@ -187,7 +187,7 @@ importers:
     dependencies:
       stripe-decline-codes:
         specifier: ^1.0.0
-        version: 1.1.1
+        version: 1.1.2
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.5.15
@@ -3760,8 +3760,8 @@ packages:
     resolution: {integrity: sha512-aulFJcD6YK8V1G7iRB5tigAP4TsHBZZrOV8pjV++zdUwmeV8uzbY7yn6h9MswN62adStNZFuCIx4haBnRuMDaw==}
     engines: {node: '>=18'}
 
-  stripe-decline-codes@1.1.1:
-    resolution: {integrity: sha512-Fv01WYSZjr8DhLEdyuyn6jRA3SQnrqIIjkktpGObR3q5gv2mcnLv6DaFw/NIk0E44CZ+wFdS34761q7EV7tG3w==}
+  stripe-decline-codes@1.1.2:
+    resolution: {integrity: sha512-Wti+rcROMYgRU7Y8LsvY5+YbUz2SYU4dHS1vIW1xkgQXsPoUt18XejJAIwQaSO0keZ1aNgbfZDs6dAlb5Y7OJg==}
     engines: {node: '>= 18.0.0'}
 
   stripe@22.6.2:
@@ -7655,7 +7655,7 @@ snapshots:
 
   strip-final-newline@4.0.0: {}
 
-  stripe-decline-codes@1.1.1: {}
+  stripe-decline-codes@1.1.2: {}
 
   stripe@22.6.2(@types/node@26.6.12):
     optionalDependencies:
