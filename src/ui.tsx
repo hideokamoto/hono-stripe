@@ -1,3 +1,4 @@
+import { html, raw } from 'hono/html'
 import type { Child, FC } from 'hono/jsx'
 
 /**
@@ -45,9 +46,9 @@ export interface StripeElementsScriptProps {
  * elements. Rendering it more than once is harmless — module scripts are
  * deduplicated by URL — so components below include it unconditionally.
  */
-export const StripeElementsScript: FC<StripeElementsScriptProps> = ({ src }) => (
-  <script type="module" src={src ?? STRIPE_ELEMENTS_CDN_URL} />
-)
+export const StripeElementsScript: FC<StripeElementsScriptProps> = ({
+  src = STRIPE_ELEMENTS_CDN_URL,
+}) => <script type="module" src={src} />
 
 /** JSON body a {@link StripePaymentForm} `endpoint` must respond with. */
 export interface StripeClientSecretResponse {
@@ -81,8 +82,9 @@ export interface StripePaymentFormProps {
   errorMessage?: string
   /**
    * A `client_secret` created during SSR (via `getStripe(c)` in the same
-   * request). When set, no fetch is made and the secret is rendered as an
-   * element attribute directly.
+   * request). When set, no fetch is made (`endpoint` is ignored) and the
+   * secret is rendered into the page: as an element attribute, or for
+   * `intent="checkout"` in the inline script that starts the element.
    */
   clientSecret?: string
   /**
@@ -106,7 +108,7 @@ export interface StripePaymentFormProps {
  * Two modes:
  * - **`endpoint`** (client fetch): the browser POSTs to `endpoint`, expects a
  *   {@link StripeClientSecretResponse} back, and assigns it to the element.
- * - **`clientSecret`** (SSR): the secret is rendered as an attribute — no
+ * - **`clientSecret`** (SSR): the secret is rendered into the page — no
  *   client-side fetch.
  *
  * @example
@@ -117,56 +119,76 @@ export interface StripePaymentFormProps {
  * ```
  */
 export const StripePaymentForm: FC<StripePaymentFormProps> = (props) => {
-  if (!props.clientSecret && !props.endpoint) {
+  const {
+    endpoint,
+    body,
+    clientSecret,
+    publishableKey,
+    errorMessage = 'Payment form failed to load. Please try again.',
+  } = props
+  if (!clientSecret && !endpoint) {
     throw new Error(
-      'hono-stripe/ui: <StripePaymentForm> requires either `clientSecret` (SSR) or `endpoint` (client fetch).',
+      'hono-stripe/ui: <StripePaymentForm> requires either `clientSecret` or `endpoint`.',
     )
   }
-  const id = props.id ?? `hono-stripe-payment-${globalThis.crypto.randomUUID()}`
-  const isCheckout = props.intent === 'checkout'
+  const id = props.id ?? `hono-stripe-payment-${crypto.randomUUID()}`
+  const checkout = props.intent === 'checkout'
+  // Comments stay above the JSX because the ones inside it are shipped in the bundle.
+  // - Checkout Session mode is started by the inline script alone: a key attribute would start
+  //   the element in PaymentIntent mode.
+  // - Without a `body`, JSON.stringify omits the undefined `headers` and `body`.
+  // - `<` is escaped so that a value containing `</script>` cannot close the element.
   return (
     <>
       <stripe-payment-element
         id={id}
         class={props.class}
-        publishable-key={props.publishableKey}
-        intent-client-secret={!isCheckout ? props.clientSecret : undefined}
-        checkout-session-client-secret={isCheckout ? props.clientSecret : undefined}
+        {...(!checkout && {
+          'publishable-key': publishableKey,
+          'intent-client-secret': clientSecret,
+        })}
       />
       <StripeElementsScript src={props.src} />
-      {props.endpoint ? (
-        <>
-          <p id={`${id}-error`} role="alert" hidden />
-          <script type="module" dangerouslySetInnerHTML={{ __html: bootstrapScript(id, props) }} />
-        </>
-      ) : null}
-    </>
-  )
-}
-
-/** JSON-encode for embedding in an inline `<script>`: `<` is escaped so a value containing `</script>` cannot close the element. */
-const jsLiteral = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c')
-
-const bootstrapScript = (id: string, props: StripePaymentFormProps): string => {
-  const secretProp =
-    props.intent === 'checkout' ? 'checkoutSessionClientSecret' : 'intentClientSecret'
-  const jsonBody =
-    props.body === undefined
-      ? ''
-      : `, headers: { 'content-type': 'application/json' }, body: ${jsLiteral(JSON.stringify(props.body))}`
-  return `let data;
+      {(checkout || !clientSecret) &&
+        html`<p id="${id}-error" role="alert" hidden=""></p><script type="module">const form = ${raw(
+          JSON.stringify({
+            id,
+            checkout,
+            endpoint,
+            clientSecret,
+            publishableKey,
+            errorMessage,
+            init: {
+              method: 'POST',
+              headers: body === undefined ? body : { 'content-type': 'application/json' },
+              body: JSON.stringify(body),
+            },
+          }).replace(/</g, '\\u003c'),
+        )};
+let data = form;
 try {
-const res = await fetch(${jsLiteral(props.endpoint)}, { method: 'POST'${jsonBody} });
+if (!form.clientSecret) {
+const res = await fetch(form.endpoint, form.init);
 data = await res.json().catch(() => null);
-if (!res.ok) throw new Error('[hono-stripe] payment endpoint failed: ' + res.status);
-const el = document.getElementById(${jsLiteral(id)});
-el.publishableKey = data.publishableKey ?? ${jsLiteral(props.publishableKey ?? null)};
-el.${secretProp} = data.clientSecret;
+if (!res.ok) throw new Error('hono-stripe/ui: endpoint failed: ' + res.status);
+}
+const el = document.getElementById(form.id);
+const { clientSecret } = data;
+const publishableKey = data.publishableKey ?? form.publishableKey;
+if (form.checkout) {
+el.checkoutSessionClientSecret = clientSecret;
+await customElements.whenDefined('stripe-payment-element');
+await el.initStripeWithCheckoutSession(publishableKey, clientSecret);
+} else {
+el.publishableKey = publishableKey;
+el.intentClientSecret = clientSecret;
+}
 } catch (err) {
-const alert = document.getElementById(${jsLiteral(`${id}-error`)});
-const msg = data?.error?.userMessage;
-alert.textContent = typeof msg === 'string' && msg ? msg : ${jsLiteral(props.errorMessage ?? 'Payment form failed to load. Please try again.')};
+const alert = document.getElementById(form.id + '-error');
+alert.textContent = data?.error?.userMessage || form.errorMessage;
 alert.hidden = false;
 throw err;
-}`
+}</script>`}
+    </>
+  )
 }

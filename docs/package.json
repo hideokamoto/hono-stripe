@@ -19,6 +19,7 @@
     "typescript": "^6.0.3"
   },
   "devDependencies": {
+    "@astrojs/check": "^0.9.12",
     "@cloudflare/workers-types": "^5.0.0",
     "wrangler": "^4.100.0"
   }

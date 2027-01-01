@@ -89,6 +89,6 @@ yourself.
 ## Negative tests
 
 ```ts
-// Expired timestamp → verification fails inside the tolerance window
-const stale = await signStripePayload(payload, SECRET, Date.now() / 1000 - 3600)
+// Expired timestamp → verification fails: outside the tolerance window
+const stale = await signStripePayload(payload, SECRET, Math.floor(Date.now() / 1000) - 3600)
 ```

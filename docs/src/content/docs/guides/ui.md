@@ -71,7 +71,12 @@ app.get('/', async (c) => {
 ;<StripePaymentForm endpoint="/api/checkout-session" intent="checkout" />
 ```
 
-Uses `checkout-session-client-secret` — pair with
+Pass `clientSecret` instead of `endpoint` to create the session during SSR. In
+both cases an inline module script starts the element with
+`initStripeWithCheckoutSession()`, because the element's attributes always start
+it in PaymentIntent mode. A Content Security Policy has to allow that script.
+
+Pair with
 `getStripe(c).checkout.sessions.create({ ui_mode: 'embedded_page', /* or 'custom' on recent SDKs */ ... })`.
 
 ## Props
@@ -81,7 +86,7 @@ Uses `checkout-session-client-secret` — pair with
 | `endpoint`       | `string`                  | POST → `StripeClientSecretResponse` (`{ clientSecret, publishableKey? }`). Required unless `clientSecret` set                                |
 | `body`           | `unknown`                 | Endpoint mode: JSON request body, sent with `content-type: application/json`. A server-verified lookup key (e.g. a cart id), never an amount |
 | `errorMessage`   | `string`                  | Endpoint mode: alert text when the request fails without an `error.userMessage`. Default `'Payment form failed to load. Please try again.'`  |
-| `clientSecret`   | `string`                  | SSR mode — rendered as an element attribute                                                                                                  |
+| `clientSecret`   | `string`                  | SSR mode — rendered into the page, no request                                                                                                |
 | `publishableKey` | `string`                  | `pk_...`; in endpoint mode it's a fallback for the response                                                                                  |
 | `intent`         | `'payment' \| 'checkout'` | Default `'payment'`                                                                                                                          |
 | `id`             | `string`                  | Default: a unique generated id (safe for multiple forms per page)                                                                            |

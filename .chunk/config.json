@@ -1,0 +1,28 @@
+{
+  "commands": [
+    {
+      "name": "spec-typecheck",
+      "run": "quint typecheck spec/quint/billing_sync.qnt && quint typecheck spec/quint/billing_sync_2ev.qnt && quint typecheck spec/quint/billing_refetch.qnt",
+      "remote": true
+    },
+    {
+      "name": "spec-sim",
+      "run": "spec/tools/verify.sh sim",
+      "remote": true
+    },
+    {
+      "name": "spec-verify",
+      "run": "spec/tools/verify.sh",
+      "remote": true
+    },
+    {
+      "name": "spec-alloy",
+      "run": "java -jar ~/tools/alloy.jar exec spec/alloy/billing_link.als",
+      "remote": true
+    }
+  ],
+  "validation": {
+    "sidecarImage": "d6820fcc-fac2-4027-8d9e-6892b4ac0556"
+  },
+  "orgID": "b478833b-34cf-467e-b33d-143c1aa82a3d"
+}
