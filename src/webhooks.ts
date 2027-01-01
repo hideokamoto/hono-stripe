@@ -16,7 +16,6 @@ export { d1EventStore, memoryEventStore } from './dedupe'
 export type { VerifyStripeSignatureOptions }
 export { verifyStripeSignature }
 
-const DEFAULT_WEBHOOK_SECRET_VAR = 'STRIPE_WEBHOOK_SECRET'
 // Stripe retries deliveries for up to ~3 days; keep processed ids that long.
 const DEFAULT_DEDUPE_TTL_SECONDS = 3 * 24 * 60 * 60
 // Longer than a webhook handler should ever run: once a lease expires, a retry
@@ -67,6 +66,42 @@ export type StripeWebhookHandler<
  */
 export type StripeWebhookHandlers<E extends Env = DefaultEnv> = {
   [K in StripeEventType]?: StripeWebhookHandler<TypedStripeEvent<K>, E>
+}
+
+/**
+ * Combine per-event-type handler maps, preserving every handler. When the
+ * same event type appears in multiple maps, they all run in argument order —
+ * also after one returned a `Response`. The first non-2xx response wins, so
+ * Stripe retries a failure in any handler; otherwise the first response is
+ * used. A handler that throws stops the chain. Useful for
+ * layering `billing.handlers` under your own:
+ *
+ * @example
+ * ```ts
+ * stripeWebhook({
+ *   on: mergeWebhookHandlers(billing.handlers, {
+ *     'checkout.session.completed': fulfill,
+ *   }),
+ * })
+ * ```
+ */
+export const mergeWebhookHandlers = <E extends Env = DefaultEnv>(
+  ...maps: StripeWebhookHandlers<E>[]
+): StripeWebhookHandlers<E> => {
+  // Same narrowing caveat as the dispatch site: handlers are keyed by
+  // event-type literal, so each slot holds a narrowed handler.
+  const merged: Record<string, StripeWebhookHandler<Stripe.Event, E>> = {}
+  for (const type of maps.flatMap(Object.keys)) {
+    merged[type] = async (event, c) => {
+      let result: Response | undefined
+      for (const map of maps) {
+        const next = (await (map as typeof merged)[type]?.(event, c)) as Response | undefined
+        if (!result || (result.ok && next?.ok === false)) result = next
+      }
+      return result
+    }
+  }
+  return merged as StripeWebhookHandlers<E>
 }
 
 export interface StripeWebhookOptions<E extends Env = DefaultEnv>
@@ -134,14 +169,9 @@ const withRetry = async (write: () => Promise<void>): Promise<void> => {
   return write()
 }
 
-interface Leases {
-  start(eventId: string): Promise<StripeEventStart>
-  complete(eventId: string): Promise<void>
-  abandon(eventId: string): Promise<void>
-}
-
 /**
- * The lease methods for one delivery, on either kind of store.
+ * Start one delivery on either kind of store. `end` records how the handler
+ * ended. It never throws: the response must report the handler's own outcome.
  *
  * A failed delivery must not end the lease of the one that came next. So
  * `abandon` is skipped once this delivery's own lease has expired, and never
@@ -151,58 +181,35 @@ interface Leases {
  * that stays makes Stripe's retry look like a duplicate, which drops the event.
  * That is the worse failure, so its release is retried.
  */
-const asLeases = (
-  store: StripeEventStore | StripeEventLeaseStore,
+const startDelivery = async (
+  store: StripeEventStore & Partial<StripeEventLeaseStore>,
+  eventId: string,
   ttlSeconds: number,
   leaseSeconds: number,
-): Leases => {
+): Promise<{ start: StripeEventStart; end: (succeeded: boolean) => Promise<void> }> => {
   // A custom store may declare these methods and leave some undefined.
-  const leases = store as StripeEventLeaseStore
-  if (leases.start && leases.complete && leases.abandon) {
-    const leaseEnd = Date.now() + leaseSeconds * 1000
-    return {
-      start: (eventId) => leases.start(eventId, leaseSeconds),
-      complete: (eventId) => leases.complete(eventId, ttlSeconds),
-      abandon: async (eventId) => {
-        if (Date.now() < leaseEnd) await leases.abandon(eventId)
-      },
-    }
-  }
+  const leases = store.start && store.complete && store.abandon && (store as StripeEventLeaseStore)
+  const leaseEnd = Date.now() + leaseSeconds * 1000
   return {
-    start: async (eventId) => ((await store.claim(eventId, ttlSeconds)) ? 'started' : 'done'),
-    complete: async () => {},
-    abandon: (eventId) => withRetry(() => store.release(eventId)),
+    start: leases
+      ? await leases.start(eventId, leaseSeconds)
+      : (await store.claim(eventId, ttlSeconds))
+        ? 'started'
+        : 'done',
+    end: async (succeeded) => {
+      try {
+        if (!leases) {
+          if (!succeeded) await withRetry(() => store.release(eventId))
+        } else if (succeeded) await withRetry(() => leases.complete(eventId, ttlSeconds))
+        else if (Date.now() < leaseEnd) await leases.abandon(eventId)
+      } catch (err) {
+        console.error(
+          `hono-stripe: could not ${succeeded ? 'record' : 'release'} ${eventId} in the dedupe store.`,
+          err,
+        )
+      }
+    },
   }
-}
-
-/**
- * Record how the handler ended. Never throws: the response must report the
- * handler's own outcome.
- */
-const endDelivery = async (store: Leases, eventId: string, succeeded: boolean): Promise<void> => {
-  try {
-    if (succeeded) await withRetry(() => store.complete(eventId))
-    else await store.abandon(eventId)
-  } catch (err) {
-    console.error(
-      `hono-stripe: could not ${succeeded ? 'record' : 'release'} ${eventId} in the dedupe store.`,
-      err,
-    )
-  }
-}
-
-const resolveWebhookSecret = async <E extends Env>(
-  c: Context<E>,
-  options: StripeWebhookOptions<E>,
-): Promise<string> => {
-  const explicit = typeof options.secret === 'function' ? await options.secret(c) : options.secret
-  const secretVar = options.webhookSecretVar ?? DEFAULT_WEBHOOK_SECRET_VAR
-  return requireEnvValue(
-    c,
-    explicit,
-    secretVar,
-    `hono-stripe: webhook signing secret not found. Pass { secret } or set the "${secretVar}" env binding / process.env value.`,
-  )
 }
 
 /**
@@ -241,48 +248,50 @@ const resolveWebhookSecret = async <E extends Env>(
  * )
  * ```
  */
-export const stripeWebhook = <E extends Env = DefaultEnv>(
-  options: StripeWebhookOptions<E>,
-): MiddlewareHandler<E> => {
-  return async (c) => {
-    const secret = await resolveWebhookSecret(c, options)
+export const stripeWebhook =
+  <E extends Env = DefaultEnv>(options: StripeWebhookOptions<E>): MiddlewareHandler<E> =>
+  async (c) => {
+    const secretVar = options.webhookSecretVar ?? 'STRIPE_WEBHOOK_SECRET'
+    const secret = requireEnvValue(
+      c,
+      typeof options.secret === 'function' ? await options.secret(c) : options.secret,
+      secretVar,
+      `hono-stripe: webhook signing secret not found. Pass { secret } or set the "${secretVar}" env binding / process.env value.`,
+    )
     const stripe = resolveStripeClient(c, options)
-    const event = await constructVerifiedEvent(stripe, c, {
-      secret,
-      signatureHeader: options.signatureHeader,
-      tolerance: options.tolerance,
-    })
+    // Handlers such as `billing.handlers` read the client from the context.
+    ;(c as Context).set('stripe', stripe)
+    const event = await constructVerifiedEvent(stripe, c, { ...options, secret })
 
     const dedupe = typeof options.dedupe === 'function' ? options.dedupe(c) : options.dedupe
-    const store =
+    const delivery =
       dedupe &&
-      asLeases(
+      (await startDelivery(
         dedupe,
+        event.id,
         options.dedupeTtlSeconds ?? DEFAULT_DEDUPE_TTL_SECONDS,
         options.dedupeLeaseSeconds ?? DEFAULT_DEDUPE_LEASE_SECONDS,
-      )
-    if (store) {
-      const start = await store.start(event.id)
-      if (start === 'done') return c.json({ received: true, duplicate: true })
-      // Not a 2xx: the running delivery may still fail, and Stripe must retry then.
-      if (start === 'processing') return c.json({ received: false, processing: true }, 409)
+      ))
+    if (delivery?.start === 'done') return c.json({ received: true, duplicate: true })
+    // Not a 2xx: the running delivery may still fail, and Stripe must retry then.
+    if (delivery?.start === 'processing') {
+      return c.json({ received: false, processing: true }, 409)
     }
 
-    let result: void | Response
+    // A throw or a non-2xx response makes Stripe retry, so the event must stay re-runnable.
+    let succeeded = false
     try {
       // The handler map is typed per event literal; at the dispatch site the
       // event is only known as Stripe.Event, so the narrowed handler signature
       // cannot be proven — but `on` keys are exactly `event.type` values.
-      const handler = options.on[event.type] as StripeWebhookHandler<Stripe.Event, E> | undefined
-      result = handler ? await handler(event, c) : await options.onUnhandled?.(event, c)
-    } catch (err) {
-      if (store) await endDelivery(store, event.id, false)
-      throw err
+      const handler = (options.on[event.type] ?? options.onUnhandled) as
+        | StripeWebhookHandler<Stripe.Event, E>
+        | undefined
+      const result = await handler?.(event, c)
+      const response = result instanceof Response ? result : c.json({ received: true })
+      succeeded = response.ok
+      return response
+    } finally {
+      await delivery?.end(succeeded)
     }
-
-    // A non-2xx response makes Stripe retry, so the event must stay re-runnable.
-    const succeeded = !(result instanceof Response) || result.ok
-    if (store) await endDelivery(store, event.id, succeeded)
-    return result instanceof Response ? result : c.json({ received: true })
   }
-}

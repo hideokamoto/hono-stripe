@@ -99,10 +99,10 @@ export const memoryEventStore = (options: MemoryEventStoreOptions = {}): StripeE
   const put = (key: string, ttlSeconds: number): void => {
     seen.delete(key)
     seen.set(key, Date.now() + ttlSeconds * 1000)
-    if (seen.size > maxEntries) {
-      const oldest = seen.keys().next().value
-      if (oldest !== undefined) seen.delete(oldest)
-    }
+    if (seen.size > maxEntries) seen.delete(seen.keys().next().value as string)
+  }
+  const remove = async (key: string): Promise<void> => {
+    seen.delete(key)
   }
   return {
     claim: async (eventId, ttlSeconds) => {
@@ -110,22 +110,19 @@ export const memoryEventStore = (options: MemoryEventStoreOptions = {}): StripeE
       put(eventId, ttlSeconds)
       return true
     },
-    release: async (eventId) => {
-      seen.delete(eventId)
-    },
+    release: remove,
     start: async (eventId, leaseSeconds) => {
       if (isLive(eventId)) return 'done'
-      if (isLive(processingKey(eventId))) return 'processing'
-      put(processingKey(eventId), leaseSeconds)
+      const lease = processingKey(eventId)
+      if (isLive(lease)) return 'processing'
+      put(lease, leaseSeconds)
       return 'started'
     },
     complete: async (eventId, ttlSeconds) => {
       seen.delete(processingKey(eventId))
       put(eventId, ttlSeconds)
     },
-    abandon: async (eventId) => {
-      seen.delete(processingKey(eventId))
-    },
+    abandon: (eventId) => remove(processingKey(eventId)),
   }
 }
 
@@ -148,7 +145,7 @@ export interface D1EventStoreOptions {
   keyPrefix?: string
 }
 
-const SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
+const SQL_IDENTIFIER = /^[a-z_]\w*$/i
 
 /**
  * Event store on Cloudflare D1. `start` and `claim` are single upsert
@@ -205,14 +202,15 @@ export const d1EventStore = (
       .run()
     return res.meta.changes > 0
   }
+  const remove = async (id: string): Promise<void> => {
+    await run(deleteSql, id)
+  }
   const doneId = (eventId: string): string => keyPrefix + eventId
-  const leaseId = (eventId: string): string => keyPrefix + processingKey(eventId)
+  const leaseId = (eventId: string): string => doneId(processingKey(eventId))
 
   return {
     claim: (eventId, ttlSeconds) => run(takeSql, doneId(eventId), ttlSeconds, doneId(eventId)),
-    release: async (eventId) => {
-      await run(deleteSql, doneId(eventId))
-    },
+    release: (eventId) => remove(doneId(eventId)),
     start: async (eventId, leaseSeconds) => {
       // unixepoch() drops the fraction of the current second. One more second keeps
       // the lease from ending before `leaseSeconds` have passed.
@@ -222,8 +220,6 @@ export const d1EventStore = (
     complete: async (eventId, ttlSeconds) => {
       await run(completeSql, doneId(eventId), ttlSeconds, leaseId(eventId))
     },
-    abandon: async (eventId) => {
-      await run(deleteSql, leaseId(eventId))
-    },
+    abandon: (eventId) => remove(leaseId(eventId)),
   }
 }
